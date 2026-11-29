@@ -45,7 +45,7 @@ public struct HotKeySettings: Codable, Equatable, Sendable {
     }
     public var status: String {
         if !settings.enabled { return "快捷键已释放；其他软件恢复原快捷键。历史监听独立运行。" }
-        if !inputReady { return "输入权限未就绪，未接管快捷键。授权后退出重开或点重试注册。" }
+        if !inputReady { return "输入权限未就绪，未接管快捷键。授权后退出重开，或切换快捷键模式。" }
         if let app = activeBundleID, settings.excludedBundleIDs.contains(app) { return "当前应用已排除；快捷键已释放。" }
         if activeBundleID == nil { return "无可确认的前台应用，快捷键已释放。" }
         let failed = registrations.filter { !$0.registered }

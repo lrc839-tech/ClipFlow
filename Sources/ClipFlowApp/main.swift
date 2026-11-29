@@ -4,11 +4,10 @@ import ServiceManagement
 import ClipFlowCore
 
 @MainActor
-final class ClipFlowDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class ClipFlowDelegate: NSObject, NSApplicationDelegate {
     enum Action {
         case capture(PasteboardSnapshot, String?)
         case paste(Int, pid_t, UInt64, Int)
-        case pasteMenu(UUID, Int, pid_t?, UInt64)
         case reload
         case manage(String, UUID?)
     }
@@ -25,12 +24,16 @@ final class ClipFlowDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var lastExternalBundleID: String?
     private var lastExternalName = ""
     private var lastExternalApplication: NSRunningApplication?
-    private var menuTarget: NSRunningApplication?
-    private var menuTracking = false
     private var registrations: [HotKeyRegistration] = []
     private var records: [HistoryRecord] = []
+    private var lastRevealedRecordID: UUID?
     private var slotRecords: [HistoryRecord?] = Array(repeating: nil, count: 12)
     private var fixedSlots = ShortcutSlots()
+    private let floating = FloatingHistoryPanel()
+    private let floatingHotkey = FloatingToggleHotKey()
+    private var historyLimit = UserDefaults.standard.integer(forKey:"historyLimit")
+    private var richImageMode = UserDefaults.standard.object(forKey:"richImageMode") as? Bool ?? false
+    private var richPasteCache: [String:PasteboardSnapshot] = [:]
     private lazy var loginLaunch = LoginLaunchController(defaults: .standard, state: {
         switch SMAppService.mainApp.status {
         case .enabled: return .enabled
@@ -51,7 +54,7 @@ final class ClipFlowDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var quitting = false
     private var clipboardMode = UserDefaults.standard.bool(forKey: "clipboardTextMode")
     private var clipboardWait = max(150, UserDefaults.standard.integer(forKey: "clipboardWaitMilliseconds"))
-    private var autoCompleteImages = UserDefaults.standard.bool(forKey: "autoCompleteDingTalkImages")
+    private let autoCompleteImages = true
     private var pendingImageIDs = Set<UUID>()
     private var imageFailures: [UUID: String] = [:]
     private lazy var imageActions = SerialTaskQueue<UUID> { [weak self] id in await self?.completeImages(id) }
@@ -61,11 +64,24 @@ final class ClipFlowDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSApp.setActivationPolicy(.accessory)
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.button?.title = "复制"
+        statusItem.button?.target = self
+        statusItem.button?.action = #selector(showWindow)
+        statusItem.button?.toolTip = "打开 mac复制工具设置"
         monitor = ClipboardMonitor(onCapture: { [weak self] snapshot, source in
             self?.actions.enqueue(.capture(snapshot, source))
         }, onDiagnostic: { [weak self] message in self?.diagnostic(message) })
         monitor.excludedBundleIDs = Set(UserDefaults.standard.stringArray(forKey: "excludedBundleIDs") ?? [])
         monitor.paused = UserDefaults.standard.bool(forKey: "monitorPaused")
+        floatingHotkey.onToggle = { [weak self] in self?.toggleFloating() }
+        floatingHotkey.register()
+        floating.onHoverChange = { [weak self] in self?.writeReport() }
+        floating.onSelect = { [weak self] id,_ in
+            guard let self else { return }
+            self.showWindow()
+            self.browser.reveal(id)
+            self.lastRevealedRecordID = id
+            self.writeReport()
+        }
         loginLaunch.start()
         makeWindow()
         hotkeys.onPress = { [weak self] slot in self?.enqueuePaste(slot) }
@@ -88,8 +104,13 @@ final class ClipFlowDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let store else { return }
             do {
                 fixedSlots = try ShortcutSlots.load(from: .standard)
+                if ![0,100,500,1000,5000].contains(historyLimit) { historyLimit=0 }
+                try await store.enforceLimit(historyLimit,protecting:Set(fixedSlots.bindings.values),backup:true)
                 try await refreshRecords()
                 ready = true
+                for record in records where RichTextImageCompletion.canComplete(record.snapshot) {
+                    if try await store.preparedSnapshot(id:record.id) == nil { enqueueImages(record.id) }
+                }
                 if !quitting { monitor.start() }
                 diagnostic("历史已恢复。复制新内容后可用配置的12个全局快捷键。启动时剪贴板不重复导入。")
             } catch { ready = false; monitor.stop(); diagnostic("历史校验失败，已保留数据并停止收录：\(error.localizedDescription)") }
@@ -97,6 +118,7 @@ final class ClipFlowDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let store else { return }
             do {
                 let record = try await store.record(snapshot: snapshot, sourceBundleID: source)
+                try await store.enforceLimit(historyLimit,protecting:Set(fixedSlots.bindings.values))
                 savedCopies += 1
                 if autoCompleteImages && RichTextImageCompletion.canComplete(snapshot) { enqueueImages(record.id) }
             } catch { diagnostic("本次复制未保存成功，请保留原内容：\(error.localizedDescription)"); return }
@@ -112,6 +134,19 @@ final class ClipFlowDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let store else { return }
             do {
                 switch command {
+                case let value where value.hasPrefix("historyLimit:"):
+                    if let cap=Int(value.dropFirst(13)), [0,100,500,1000,5000].contains(cap) {
+                        try await store.enforceLimit(cap,protecting:Set(fixedSlots.bindings.values),backup:true)
+                        historyLimit=cap; UserDefaults.standard.set(cap,forKey:"historyLimit")
+                    }
+                case "fixCurrent":
+                    if let id, let index=slotRecords.firstIndex(where:{$0?.id == id}) {
+                        fixedSlots.bind(id,to:index+1); try fixedSlots.save(to:.standard)
+                    }
+                case "richEditable", "richImage":
+                    richImageMode = command == "richImage"
+                    UserDefaults.standard.set(richImageMode,forKey:"richImageMode")
+                case "floatToggle": toggleFloating()
                 case "pin": if let id { try await store.moveToFront(id: id) }
                 case "delete": if let id { try await store.delete(id: id); fixedSlots.remove(id); try fixedSlots.save(to: .standard) }
                 case "copy":
@@ -134,10 +169,6 @@ final class ClipFlowDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     if let slot = Int(value.dropFirst(10)), (1...12).contains(slot) {
                         fixedSlots.bind(nil, to: slot); try fixedSlots.save(to: .standard)
                     }
-                case "imageCompletionToggle":
-                    autoCompleteImages.toggle()
-                    UserDefaults.standard.set(autoCompleteImages, forKey: "autoCompleteDingTalkImages")
-                    if autoCompleteImages, let latest = records.first, RichTextImageCompletion.canComplete(latest.snapshot) { enqueueImages(latest.id) }
                 case "pause": togglePause()
                 case "permissions": openPermissions()
                 case "direct": selectDirect()
@@ -186,57 +217,6 @@ final class ClipFlowDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             events.append(event)
             if events.count > 100 { events.removeFirst(events.count - 100) }
             updateMenu(); writeReport()
-        case let .pasteMenu(id, slot, pid, receivedAt):
-            await pasteMenuRecord(id, slot: slot, targetPID: pid, receivedAt: receivedAt)
-        }
-    }
-
-    private func pasteMenuRecord(_ id: UUID, slot: Int, targetPID: pid_t?, receivedAt: UInt64) async {
-        guard let store, ready else { return }
-        var event: [String: Any] = ["origin": "menu", "slot": slot, "recordID": id.uuidString,
-                                    "targetPID": targetPID ?? 0, "receivedAtNs": receivedAt]
-        defer {
-            event["finishedAtNs"] = DispatchTime.now().uptimeNanoseconds
-            events.append(event)
-            if events.count > 100 { events.removeFirst(events.count - 100) }
-            updateMenu(); writeReport()
-        }
-        do {
-            guard let record = try await store.load(limit: 1, id: id).first else { throw TextPasteError.unsupported }
-            let snapshot = try await snapshotForPaste(record).materializingImageFiles().forSystemPaste
-            try snapshot.validateFileReferences()
-            monitor.tick()
-            let count = try snapshot.write(to: .general, onClaim: { self.monitor.suppress($0) })
-            monitor.suppress(count)
-            guard let targetPID else {
-                event["state"] = "copied-only"
-                lastDiagnostic = "已复制所选记录，请在目标应用按 Command+V。"
-                return
-            }
-            // NSMenu actions may arrive before its tracking loop has unwound.
-            for _ in 0..<50 where menuTracking { try await Task.sleep(nanoseconds: 10_000_000) }
-            guard !menuTracking, !quitting else { throw TextPasteError.cancelled }
-            let foreground = NSWorkspace.shared.frontmostApplication?.processIdentifier
-            if foreground == ProcessInfo.processInfo.processIdentifier {
-                NSRunningApplication(processIdentifier: targetPID)?.activate(options: [])
-                for _ in 0..<25 {
-                    if NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPID { break }
-                    try await Task.sleep(nanoseconds: 10_000_000)
-                }
-            }
-            let outcome = try await pasteService.paste(snapshot: snapshot, targetPID: targetPID,
-                clipboardMode: true, waitMilliseconds: clipboardWait, keepOnClipboard: true,
-                expectedClipboardChangeCount: count, shouldContinue: { !self.quitting },
-                onBoardChange: { self.monitor.suppress($0) })
-            event["state"] = "posted-unconfirmed"
-            event["path"] = outcome.path
-            event["restoreSkippedForNewCopy"] = outcome.restoreSkipped
-            lastDiagnostic = outcome.restoreSkipped ? "已发送，后续新复制已保留。" : "已发送，Command+V 可继续粘贴所选记录。"
-        } catch {
-            event["state"] = "failed"
-            event["reason"] = error.localizedDescription
-            lastDiagnostic = "菜单粘贴未完成。\(error.localizedDescription)"
-            NSSound.beep()
         }
     }
 
@@ -256,14 +236,27 @@ final class ClipFlowDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func snapshotForPaste(_ record: HistoryRecord) async throws -> PasteboardSnapshot {
-        if let prepared = try await store?.preparedSnapshot(id: record.id) { return prepared }
+        if let prepared = try await store?.preparedSnapshot(id: record.id) {
+            if richImageMode, prepared.contentKind == "rich", prepared.items.first?.representations[NSPasteboard.PasteboardType.rtfd.rawValue] != nil {
+                if let cached=richPasteCache[prepared.fingerprint] { return cached }
+                let rendered=try RichPasteCompatibility.imageSnapshot(prepared)
+                if richPasteCache.count >= 2 { richPasteCache.removeAll() }
+                richPasteCache[prepared.fingerprint]=rendered; return rendered
+            }
+            return prepared
+        }
         if pendingImageIDs.contains(record.id) { throw ImageCompletionPendingError() }
+        if RichTextImageCompletion.canComplete(record.snapshot) {
+            if let failure = imageFailures[record.id] { throw ImageCompletionUnavailableError(message:failure) }
+            enqueueImages(record.id)
+            throw ImageCompletionPendingError()
+        }
         return record.snapshot
     }
 
     private func enqueueImages(_ id: UUID) {
         guard !quitting, !pendingImageIDs.contains(id) else { return }
-        guard pendingImageIDs.count < 8 else { diagnostic("图片补全队列已满，原记录已保存，可稍后点补全图片。"); return }
+        guard pendingImageIDs.count < 8 else { diagnostic("图片补全队列已满，原记录已保存，请稍后重新复制原图文。"); return }
         pendingImageIDs.insert(id); imageFailures[id] = nil
         imageActions.enqueue(id)
         updateMenu(); browser.refresh()
@@ -293,6 +286,11 @@ final class ClipFlowDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private struct ImageCompletionUnavailableError: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+    }
+
     private struct ImageCompletionPendingError: LocalizedError {
         var errorDescription: String? { "这条记录的图片正在补全，请完成后再粘贴。" }
     }
@@ -314,54 +312,36 @@ final class ClipFlowDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let main = NSMenu()
         let root = NSMenuItem()
         let applicationMenu = NSMenu()
-        let quit = NSMenuItem(title: "退出 ClipFlow", action: #selector(quit), keyEquivalent: "q")
+        let quit = NSMenuItem(title: "退出 mac复制工具", action: #selector(quit), keyEquivalent: "q")
         quit.target = self; applicationMenu.addItem(quit)
         root.submenu = applicationMenu; main.addItem(root)
         NSApp.mainMenu = main
     }
 
     private func updateMenu() {
-        let menu = NSMenu()
-        func label(_ title: String) { let item = NSMenuItem(title: title, action: nil, keyEquivalent: ""); item.isEnabled = false; menu.addItem(item) }
-        func item(_ title: String, _ action: Selector, tag: Int = 0, checked: Bool = false) {
-            let value = NSMenuItem(title: title, action: action, keyEquivalent: "")
-            value.target = self; value.tag = tag; value.state = checked ? .on : .off; menu.addItem(value)
-        }
-        menu.delegate = self
-        item("设置", #selector(showWindow))
-        item("全局快捷键 \(registrations.filter(\.registered).count)/12 · AX \(AXIsProcessTrusted() ? "已授权" : "未授权") · 发键 \(CGPreflightPostEventAccess() ? "已授权" : "未授权") · 打开授权", #selector(openPermissions))
-        menu.items.last?.identifier = NSUserInterfaceItemIdentifier("permissionsStatus")
-        label(takeover.status)
-        item("Command + 1234567890-=", #selector(useCommand), checked: takeover.settings.scheme == .command)
-        item("Option + 1234567890-=（回退）", #selector(useOption), checked: takeover.settings.scheme == .option)
-        item(monitor?.paused == true ? "恢复监听（跳过暂停期间内容）" : "暂停监听", #selector(togglePause))
-        menu.addItem(.separator())
-        if records.isEmpty { label(ready ? "暂无历史；请先复制内容" : "历史尚未加载") }
-        for (index, entry) in slotRecords.enumerated() {
-            guard let record = entry else { continue }
-            let summary = (record.snapshot.summary).replacingOccurrences(of: "\n", with: " ↵ ").replacingOccurrences(of: "\r", with: " ")
-            item("\(takeover.settings.scheme.symbol)\(HotKeyService.labels[index])  \(fixedSlots.bindings[index + 1] != nil ? "📌 " : "")\(summary.prefix(64))", #selector(pasteFromMenu(_:)), tag: index + 1)
-            menu.items.last?.representedObject = record.id.uuidString
-            if record.snapshot.contentKind == "file", let url = record.snapshot.fileURLs.first {
-                menu.items.last?.image = HistoryFileIcons.image(for: HistoryFilePresentation(url: url))
-            } else {
-                menu.items.last?.image = menuThumbnails[record.id]
-                if !completedThumbnails.contains(record.id), !loadingThumbnails.contains(record.id) { loadMenuThumbnail(record.id) }
+        // The status item opens settings directly. Only Control+Shift+C controls
+        // the separate floating history panel.
+        for record in records where record.snapshot.contentKind != "file" {
+            if !completedThumbnails.contains(record.id), !loadingThumbnails.contains(record.id) {
+                loadMenuThumbnail(record.id)
             }
         }
-        statusItem.menu = menu
         browser.slots = slotRecords.map { $0?.id }
         browser.fixedBindings = fixedSlots.bindings
         browser.fixedLabels = fixedSlots.bindings.mapValues { id in records.first(where: { $0.id == id })?.snapshot.summary ?? "" }
         browser.launchEnabled = loginLaunch.desiredEnabled
         browser.launchStatus = loginLaunch.statusText
+        browser.monitorPaused = monitor.paused
+        browser.historyLimit = historyLimit
+        browser.richImageMode = richImageMode
+        browser.floatingStatus = floatingHotkey.statusText
+        floating.update(slotRecords, scheme:takeover.settings.scheme, fixed:Set(fixedSlots.bindings.keys), thumbnails:menuThumbnails)
         browser.hotkeyScheme = takeover.settings.scheme
         browser.hotkeyEnabled = takeover.settings.enabled
         browser.hotkeyStatus = takeover.status
         browser.hotkeyExclusions = takeover.settings.excludedBundleIDs.sorted()
         browser.lastExternalName = lastExternalName
         browser.lastExternalBundleID = lastExternalBundleID ?? ""
-        browser.autoCompleteImages = autoCompleteImages
         browser.pendingImageIDs = pendingImageIDs
         browser.imageFailures = imageFailures
         browser.clipboardMode = clipboardMode
@@ -382,9 +362,7 @@ final class ClipFlowDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let scale = min(72 / image.size.width, 48 / image.size.height)
                 image.size = NSSize(width: image.size.width * scale, height: image.size.height * scale)
                 menuThumbnails[id] = image
-                // Update the displayed item in place. Rebuilding a tracking menu
-                // could move the item under the pointer or disturb its target.
-                statusItem.menu?.items.first(where: { ($0.representedObject as? String) == id.uuidString })?.image = image
+                floating.update(slotRecords, scheme:takeover.settings.scheme, fixed:Set(fixedSlots.bindings.keys), thumbnails:menuThumbnails)
                 writeReport()
             }
             if completedThumbnails.count > 128 {
@@ -401,8 +379,7 @@ final class ClipFlowDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         browser.onHotkeyCommand = { [weak self] command,value in self?.configureHotkeys(command,value) }
         browser.onCommand = { [weak self] command,id in
             guard let self else { return }
-            if command == "completeImages", let id { self.enqueueImages(id) }
-            else { self.actions.enqueue(.manage(command,id)) }
+            self.actions.enqueue(.manage(command,id))
         }
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1080, height: 760), styleMask: [.titled,.closable,.miniaturizable,.resizable], backing: .buffered, defer: false)
         window.title = "mac复制工具 — 设置"
@@ -410,7 +387,9 @@ final class ClipFlowDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         window.contentView = browser.view
         window.center(); window.makeKeyAndOrderFront(nil)
     }
-    @objc private func showWindow() { window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true) }
+    @objc private func toggleFloating() { floating.toggle(); writeReport() }
+
+    @objc private func showWindow() { floating.hide(); window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true); refreshHotKeys() }
 
     private func diagnostic(_ message: String, beep: Bool = false) {
         lastDiagnostic = message
@@ -418,21 +397,6 @@ final class ClipFlowDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         updateMenu(); writeReport()
     }
 
-    func menuWillOpen(_ menu: NSMenu) {
-        menuTracking = true
-        let foreground = NSWorkspace.shared.frontmostApplication
-        menuTarget = foreground?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? lastExternalApplication : foreground
-    }
-    func menuDidClose(_ menu: NSMenu) { menuTracking = false }
-    @objc private func pasteFromMenu(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String, let id = UUID(uuidString: raw) else { return }
-        var pid: pid_t?
-        if let target = menuTarget, !target.isTerminated,
-           target.processIdentifier != ProcessInfo.processInfo.processIdentifier {
-            pid = target.processIdentifier
-        }
-        actions.enqueue(.pasteMenu(id, sender.tag, pid, DispatchTime.now().uptimeNanoseconds))
-    }
     @objc private func selectDirect() { clipboardMode = false; UserDefaults.standard.set(false, forKey: "clipboardTextMode"); updateMenu() }
     @objc private func selectClipboard() { clipboardMode = true; UserDefaults.standard.set(true, forKey: "clipboardTextMode"); updateMenu() }
     @objc private func selectWait(_ sender: NSMenuItem) { clipboardWait = sender.tag; UserDefaults.standard.set(clipboardWait, forKey: "clipboardWaitMilliseconds"); updateMenu() }
@@ -456,8 +420,8 @@ final class ClipFlowDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         var settings = takeover.settings
         switch command {
         case "hotkeysToggle": settings.enabled.toggle()
-        case "hotkeysCommand": settings.scheme = .command
-        case "hotkeysOption": settings.scheme = .option
+        case "hotkeysCommand": settings.scheme = .command; settings.enabled = true
+        case "hotkeysOption": settings.scheme = .option; settings.enabled = true
         case "hotkeysExclusions": settings.excludedBundleIDs = HotKeySettings.parseExclusions(value)
         case "hotkeysExcludeLast": if let id = lastExternalBundleID { settings.excludedBundleIDs.insert(id) }
         case "hotkeysRetry": takeover.retry()
@@ -486,16 +450,14 @@ final class ClipFlowDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func writeReport() {
         let logs = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/ClipFlow")
-        var report: [String: Any] = ["stage": "v0.7.0-slots-login", "appVersion": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "",
+        var report: [String: Any] = ["stage": "v0.8.3-quickstart-auth", "appVersion": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "",
             "launchAtLoginDesired": loginLaunch.desiredEnabled, "launchAtLoginState": loginLaunch.state.rawValue,
             "fixedSlots": Dictionary(uniqueKeysWithValues: fixedSlots.bindings.map { (String($0.key), $0.value.uuidString) }),
+            "historyLimit": historyLimit, "richImageMode": richImageMode, "floatingHotkeyStatus": floatingHotkey.statusText, "floatingVisible": floating.isVisible, "floatingHoveredSlot": floating.hoveredSlot ?? 0,
             "ready": ready, "paused": monitor?.paused ?? true,
             "accessibilityTrusted": AXIsProcessTrusted(), "postEventAllowed": CGPreflightPostEventAccess(),
-            "autoCompleteDingTalkImages": autoCompleteImages, "pendingImageCount": pendingImageIDs.count, "menuImagePreviewCount": statusItem.menu?.items.filter { entry in
-                entry.image != nil && records.first(where: { $0.id.uuidString == entry.representedObject as? String })?.snapshot.contentKind != "file"
-            }.count ?? 0,
-            "menuFileIconCount": records.filter { $0.snapshot.contentKind == "file" }.count,
-            "permissionStatusClickable": statusItem.menu?.items.first(where: { $0.identifier?.rawValue == "permissionsStatus" })?.isEnabled == true,
+            "autoCompleteDingTalkImages": autoCompleteImages, "pendingImageCount": pendingImageIDs.count, "statusClickOpensSettings": statusItem.menu == nil && statusItem.button?.action == #selector(showWindow),
+            "floatingThumbnailCount": menuThumbnails.count, "lastRevealedRecordID": lastRevealedRecordID?.uuidString ?? "",
             "savedCopiesThisRun": savedCopies, "cachedRecordIDsNewestFirst": records.map { $0.id.uuidString },
             "hotkeyTakeoverEnabled": takeover.settings.enabled,
             "hotkeyScheme": takeover.settings.scheme.rawValue,
@@ -513,7 +475,7 @@ final class ClipFlowDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        monitor?.stop(); quitting = true; takeover.stop()
+        monitor?.stop(); quitting = true; takeover.stop(); floatingHotkey.unregister()
         guard actions.count > 0 else { return .terminateNow }
         Task {
             while actions.count > 0 { try? await Task.sleep(nanoseconds: 10_000_000) }

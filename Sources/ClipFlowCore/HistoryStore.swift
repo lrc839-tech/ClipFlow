@@ -297,6 +297,15 @@ public actor HistoryStore {
         return ids
     }
 
+    /// Locate an existing record without loading other records or image payloads.
+    public func pageOffset(containing id: UUID, pageSize: Int = 50) throws -> Int? {
+        guard pageSize > 0 else { throw HistoryStoreError.invalidLimit }
+        let query = try database.prepare("SELECT (SELECT COUNT(*) FROM history newer WHERE newer.sort_index > current.sort_index) FROM history current WHERE current.id=?")
+        try query.bind(id.uuidString,at:1)
+        guard try query.next() else { return nil }
+        return Int(try query.integer(at:0))/pageSize*pageSize
+    }
+
     public func load(limit: Int? = nil, id: UUID? = nil, offset: Int = 0) throws -> [HistoryRecord] {
         if let limit, limit < 0 { throw HistoryStoreError.invalidLimit }
         if limit == 0 { return [] }
@@ -538,6 +547,32 @@ public actor HistoryStore {
 
     /// Logical deletion only in M1. Immutable blobs and SQLite free pages are retained.
     public func clear() throws { try database.transaction { try database.execute("DELETE FROM history") } }
+
+    /// Fixed records count toward the cap but cannot be evicted. Blob garbage
+    /// collection is deliberately separate; this limits visible history records.
+    @discardableResult public func enforceLimit(_ limit: Int, protecting: Set<UUID>, backup: Bool = false) throws -> Int {
+        guard [0,100,500,1000,5000].contains(limit) else { throw HistoryStoreError.invalidLimit }
+        guard limit > 0 else { return 0 }
+        let ids = try newestIDs(limit: Int.max)
+        let protected = Set(ids).intersection(protecting)
+        let keep = max(0,limit-protected.count)
+        let remove = Array(ids.filter { !protected.contains($0) }.dropFirst(keep))
+        guard !remove.isEmpty else { return 0 }
+        if backup {
+            let folder=directory.appendingPathComponent("RetentionBackups",isDirectory:true)
+            try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+            let path=folder.appendingPathComponent(UUID().uuidString+".sqlite3").path.replacingOccurrences(of:"'",with:"''")
+            try database.execute("VACUUM INTO '\(path)'")
+        }
+        try database.transaction {
+            for id in remove {
+                let statement=try database.prepare("DELETE FROM history WHERE id=?")
+                try statement.bind(id.uuidString,at:1); _ = try statement.next()
+            }
+        }
+        return remove.count
+    }
+
 
     public func stats() throws -> HistoryStorageStats {
         let count = try database.prepare("SELECT COUNT(*) FROM history")
