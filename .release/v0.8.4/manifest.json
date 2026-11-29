@@ -1,0 +1,34 @@
+{
+  "version": "0.8.4",
+  "tag": "v0.8.4",
+  "sourceCommit": "9dd03f7e3dc7ee3118a9f6ffe9af1ab1077d0476",
+  "name": "mac-copy-tool-0.8.4-macOS-arm64.dmg",
+  "sha256": "e58c74ccbc52992b6efd1cce5ce17451f51dd11d8c946cf3468a28954a017022",
+  "size": 1154600,
+  "parts": [
+    {
+      "path": ".release/v0.8.4/part-000.b64",
+      "offset": 0,
+      "end": 480000,
+      "sha": "2237144052a13d96a0a799c51bfc6c5a4954b99a"
+    },
+    {
+      "path": ".release/v0.8.4/part-001.b64",
+      "offset": 480000,
+      "end": 960000,
+      "sha": "e7df502ce1ccdc29f7ce40cd310b44e715d60195"
+    },
+    {
+      "path": ".release/v0.8.4/part-002.b64",
+      "offset": 960000,
+      "end": 1440000,
+      "sha": "ed69645760acbaa009b2a313260f9a7f5be8d43c"
+    },
+    {
+      "path": ".release/v0.8.4/part-003.b64",
+      "offset": 1440000,
+      "end": 1539468,
+      "sha": "94c1438952e0c001074f682a7bd6e9cad8920906"
+    }
+  ]
+}

@@ -1,0 +1,51 @@
+name: Publish verified mac copy tool 0.8.4
+on:
+  push:
+    branches: [release/v0.8.4]
+    paths:
+      - '.release/v0.8.4/**'
+      - '.github/workflows/publish-verified-0.8.4.yml'
+permissions:
+  contents: write
+concurrency:
+  group: publish-verified-v0.8.4
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Reassemble and verify existing installer
+        run: |
+          python3 - <<'PY'
+          import base64, hashlib, json
+          from pathlib import Path
+          meta = json.loads(Path('.release/v0.8.4/manifest.json').read_text())
+          payload = ''.join(Path(p['path']).read_text() for p in meta['parts'])
+          data = base64.b64decode(payload, validate=True)
+          assert len(data) == meta['size'], 'Installer size mismatch'
+          assert hashlib.sha256(data).hexdigest() == meta['sha256'], 'Installer digest mismatch'
+          output = Path('release-assets')
+          output.mkdir()
+          (output / meta['name']).write_bytes(data)
+          (output / 'SHA256SUMS.txt').write_text(meta['sha256'] + '  ' + meta['name'] + '\n')
+          (output / 'release-manifest.json').write_text(json.dumps({
+              key: meta[key] for key in ('version', 'tag', 'sourceCommit', 'name', 'sha256', 'size')
+          }, indent=2) + '\n')
+          print('Verified installer:', meta['name'], meta['sha256'])
+          PY
+      - name: Publish development preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^{tree})" != ""
+          if gh release view v0.8.4 >/dev/null 2>&1; then
+            test "$(gh release view v0.8.4 --json isDraft --jq .isDraft)" = "true"
+          else
+            gh release create v0.8.4 --target 9dd03f7e3dc7ee3118a9f6ffe9af1ab1077d0476 --draft --prerelease --title "mac复制工具 0.8.4 · 开发预览" --notes-file docs/release-v0.8.4.md
+          fi
+          gh release upload v0.8.4 release-assets/* --clobber
+          gh release edit v0.8.4 --draft=false --prerelease --notes-file docs/release-v0.8.4.md
