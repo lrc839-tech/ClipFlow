@@ -32,7 +32,7 @@ final class ClipFlowDelegate: NSObject, NSApplicationDelegate {
     private let floating = FloatingHistoryPanel()
     private let floatingHotkey = FloatingToggleHotKey()
     private var historyLimit = UserDefaults.standard.integer(forKey:"historyLimit")
-    private var richImageMode = UserDefaults.standard.object(forKey:"richImageMode") as? Bool ?? false
+    private var richImageMode = UserDefaults.standard.object(forKey:"richImageMode") as? Bool ?? true
     private var richPasteCache: [String:PasteboardSnapshot] = [:]
     private lazy var loginLaunch = LoginLaunchController(defaults: .standard, state: {
         switch SMAppService.mainApp.status {
@@ -61,7 +61,7 @@ final class ClipFlowDelegate: NSObject, NSApplicationDelegate {
     private lazy var actions = SerialTaskQueue<Action> { [weak self] action in await self?.execute(action) }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.setActivationPolicy(.accessory)
+        NSApp.setActivationPolicy(.regular)
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.button?.title = "复制"
         statusItem.button?.target = self
@@ -158,6 +158,11 @@ final class ClipFlowDelegate: NSObject, NSApplicationDelegate {
                         monitor.suppress(count)
                     }
                 case "launchToggle": loginLaunch.apply(!loginLaunch.desiredEnabled)
+                case "launchManage":
+                    if loginLaunch.desiredEnabled && loginLaunch.state != .enabled {
+                        loginLaunch.apply(true)
+                    }
+                    SMAppService.openSystemSettingsLoginItems()
                 case "launchRetry": loginLaunch.apply(loginLaunch.desiredEnabled)
                 case "launchSettings": SMAppService.openSystemSettingsLoginItems()
                 case let value where value.hasPrefix("fixSlot:"):
@@ -312,9 +317,18 @@ final class ClipFlowDelegate: NSObject, NSApplicationDelegate {
         let main = NSMenu()
         let root = NSMenuItem()
         let applicationMenu = NSMenu()
+        let hide = NSMenuItem(title: "隐藏 mac复制工具", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         let quit = NSMenuItem(title: "退出 mac复制工具", action: #selector(quit), keyEquivalent: "q")
-        quit.target = self; applicationMenu.addItem(quit)
+        quit.target = self
+        applicationMenu.addItem(hide)
+        applicationMenu.addItem(.separator())
+        applicationMenu.addItem(quit)
         root.submenu = applicationMenu; main.addItem(root)
+        let windowRoot = NSMenuItem()
+        let windowMenu = NSMenu(title: "窗口")
+        let close = NSMenuItem(title: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        windowMenu.addItem(close)
+        windowRoot.submenu = windowMenu; main.addItem(windowRoot)
         NSApp.mainMenu = main
     }
 
@@ -450,7 +464,7 @@ final class ClipFlowDelegate: NSObject, NSApplicationDelegate {
 
     private func writeReport() {
         let logs = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/ClipFlow")
-        var report: [String: Any] = ["stage": "v0.8.3-quickstart-auth", "appVersion": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "",
+        var report: [String: Any] = ["stage": "v0.8.4-dock-settings-cleanup", "appVersion": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "",
             "launchAtLoginDesired": loginLaunch.desiredEnabled, "launchAtLoginState": loginLaunch.state.rawValue,
             "fixedSlots": Dictionary(uniqueKeysWithValues: fixedSlots.bindings.map { (String($0.key), $0.value.uuidString) }),
             "historyLimit": historyLimit, "richImageMode": richImageMode, "floatingHotkeyStatus": floatingHotkey.statusText, "floatingVisible": floating.isVisible, "floatingHoveredSlot": floating.hoveredSlot ?? 0,
@@ -473,6 +487,13 @@ final class ClipFlowDelegate: NSObject, NSApplicationDelegate {
             try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]).write(to: logs.appendingPathComponent("diagnostics.json"), options: .atomic)
         } catch { lastDiagnostic = "诊断文件写入失败：\(error.localizedDescription)" }
     }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showWindow()
+        return true
+    }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+    func applicationDidBecomeActive(_ notification: Notification) { refreshHotKeys() }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         monitor?.stop(); quitting = true; takeover.stop(); floatingHotkey.unregister()

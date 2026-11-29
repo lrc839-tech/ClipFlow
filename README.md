@@ -2,7 +2,13 @@
 
 原生 macOS 剪贴板历史工具。默认通过 **Command + `1234567890-=`** 粘贴当前前12条记录；提供 Option 回退和按应用排除。
 
-当前源码及安装包为 **0.8.3 开发预览**（新增快速入门主次层级、顶部未授权一键去授权、悬浮窗、历史条数上限及图文兼容模式），尚未完成全部跨应用和连续粘贴验收。仓库包含源码、测试、构建脚本与阶段验证记录。
+当前源码及安装包为 **0.8.4 开发预览**（新增 Dock 图标与 `Command+Tab` 切换、精简高级设置与默认整图兼容、快速入门主次层级、顶部未授权一键去授权、悬浮窗与历史条数上限），尚未完成全部跨应用和连续粘贴验收。仓库包含源码、测试、构建脚本与阶段验证记录。
+
+## 0.8.4 新增
+
+- **支持程序坞（Dock）显示与 `Command+Tab` 切换**：同时保留顶部菜单栏“复制”入口，配备原生应用图标；关闭设置窗口后仍驻留后台，点击程序坞图标或切回应用可重新打开窗口。
+- **钉钉图文粘贴格式默认选中“整图兼容”**（新安装默认，可按需切回“可编辑图文”）。
+- **精简高级设置**：合并“重试自启设置”与“系统登录项设置”为单个“系统登录项”按钮；移除底部重复的“打开输入授权设置”和“显示存储占用”按钮，改为常驻显示本地存储条数与占用空间，并把“纯文本粘贴方式”和“剪贴板消费等待”的说明改为通俗易懂的解释。
 
 ## 0.8.3 新增
 
@@ -23,11 +29,11 @@
 
 ## 普通用户安装（无需编译）
 
-**[下载 mac复制工具 0.8.3 安装包（Apple Silicon）](https://github.com/lrc839-tech/ClipFlow/releases/download/v0.8.3/mac-copy-tool-0.8.3-macOS-arm64.dmg)** · [版本说明](https://github.com/lrc839-tech/ClipFlow/releases/tag/v0.8.3) · [SHA-256 校验文件](https://github.com/lrc839-tech/ClipFlow/releases/download/v0.8.3/SHA256SUMS.txt)
+**[下载 mac复制工具 0.8.4 安装包（Apple Silicon）](https://github.com/lrc839-tech/ClipFlow/releases/download/v0.8.4/mac-copy-tool-0.8.4-macOS-arm64.dmg)** · [版本说明](https://github.com/lrc839-tech/ClipFlow/releases/tag/v0.8.4) · [SHA-256 校验文件](https://github.com/lrc839-tech/ClipFlow/releases/download/v0.8.4/SHA256SUMS.txt)
 
-0.8.3 开发预览安装包（Apple Silicon）包含快速入门与去授权入口、悬浮窗、固定槽位、历史条数上限与钉钉图文自动补全；GitHub 的 Source code 压缩包不是安装包。
+0.8.4 开发预览安装包（Apple Silicon）包含程序坞与 `Command+Tab` 切换、快速入门与去授权入口、悬浮窗、固定槽位、历史条数上限与钉钉图文自动补全（默认整图兼容）；GitHub 的 Source code 压缩包不是安装包。
 
-1. 打开 [0.8.3 GitHub Release](https://github.com/lrc839-tech/ClipFlow/releases/tag/v0.8.3)，在 **Assets** 下载 **mac-copy-tool-0.8.3-macOS-arm64.dmg**，也可以直接点击上方安装包链接。Source code 压缩包是源码，不是安装包。
+1. 打开 [0.8.4 GitHub Release](https://github.com/lrc839-tech/ClipFlow/releases/tag/v0.8.4)，在 **Assets** 下载 **mac-copy-tool-0.8.4-macOS-arm64.dmg**，也可以直接点击上方安装包链接。Source code 压缩包是源码，不是安装包。
 2. 双击 DMG，把 `mac复制工具.app` 拖到窗口里的 `Applications`（应用程序）文件夹；从 Mac 的应用程序文件夹打开，不要在 DMG 里直接运行。DMG 里同时附有“安装与首次打开说明”HTML和文本文件。
 3. **首次打开如果被系统拦截**：先尝试打开一次，关闭拦截提示（不要点“移到废纸篓”）；打开“系统设置 → 隐私与安全性”，在安全性区域找到 `mac复制工具`，点击“仍要打开 / Open Anyway”，按要求验证身份，再在确认框点击“打开”。不需要反复双击固定次数；若提示未出现，可重新尝试打开一次后返回设置。此流程参考 [Apple 官方说明](https://support.apple.com/zh-cn/102445)。
 4. **单独授权输入权限**：点击应用右上角的橙色“去授权”按钮（或手动进入“系统设置 → 隐私与安全性 → 辅助功能”，部分系统称“设备控制和数据访问”），添加并启用刚安装的 `mac复制工具.app`。退出重开，确认顶部显示绿色“已授权”和“Command接管中：12/12”。“仍要打开”不等于已获得辅助功能权限。
@@ -72,13 +78,13 @@ cd ClipFlow
 ./scripts/build.sh
 ```
 
-构建脚本会安装到 `~/Applications/mac复制工具.app`，并生成 `dist/mac复制工具-0.8.3.zip`。脚本使用本机缓存目录构建和签名，避免文件提供方目录附加 Finder 元数据导致签名失效。
+构建脚本会安装到 `~/Applications/mac复制工具.app`，并生成 `dist/mac复制工具-0.8.4.zip`。脚本使用本机缓存目录构建和签名，避免文件提供方目录附加 Finder 元数据导致签名失效。
 
 App 使用临时签名，未做 Developer ID 签名或公证。当前实际测试环境为 Apple Silicon、macOS 27.0.1、Swift 6.4 / Command Line Tools。包声明最低 macOS 14，不代表已验证所有系统版本或 Intel Mac。
 
 ### 输入权限
 
-1. 打开实际安装副本：0.8.3为 `/Applications/mac复制工具.app` 或源码脚本的 `~/Applications/mac复制工具.app`；0.6.2旧包名称为ClipFlow。
+1. 打开实际安装副本：0.8.4为 `/Applications/mac复制工具.app` 或源码脚本的 `~/Applications/mac复制工具.app`；0.6.2旧包名称为ClipFlow。
 2. 到系统设置 → 隐私与安全性 → 辅助功能（部分系统显示“设备控制和数据访问”），添加并启用该实际安装副本。
 3. 退出重开，或切换快捷键模式，确认权限就绪和快捷键注册状态。
 

@@ -10,7 +10,7 @@ if [[ "$stage" == m0 ]]; then
 elif [[ "$stage" == m1 ]]; then
   products=(ClipFlowApp)
   local_apps="${CLIPFLOW_INSTALL_DIR:-$HOME/Applications}"
-  archive="dist/mac复制工具-0.8.3.zip"
+  archive="dist/mac复制工具-0.8.4.zip"
 else
   echo "Usage: $0 [m0|m1]" >&2
   exit 2
@@ -36,9 +36,15 @@ for product in $products; do
   else
     display="mac复制工具"
     identifier="local.lrc.clipflow"
-    agent=true
-    version="0.8.3"
+    agent=false
+    version="0.8.4"
+    if [[ -f "Resources/AppIcon.icns" ]]; then
+      mkdir -p "$bundle/Contents/Resources"
+      cp "Resources/AppIcon.icns" "$bundle/Contents/Resources/AppIcon.icns"
+    fi
   fi
+  icon_plist=""
+  [[ "$product" == ClipFlowApp && -f "$bundle/Contents/Resources/AppIcon.icns" ]] && icon_plist="<key>CFBundleIconFile</key><string>AppIcon</string>"
   cat > "$bundle/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -53,6 +59,7 @@ for product in $products; do
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSUIElement</key><$agent/>
 <key>NSHighResolutionCapable</key><true/>
+$icon_plist
 </dict></plist>
 PLIST
   # File-provider folders may add Finder display metadata to generated bundles.
