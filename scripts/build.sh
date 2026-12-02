@@ -10,7 +10,7 @@ if [[ "$stage" == m0 ]]; then
 elif [[ "$stage" == m1 ]]; then
   products=(ClipFlowApp)
   local_apps="${CLIPFLOW_INSTALL_DIR:-$HOME/Applications}"
-  archive="dist/mac复制工具-0.8.4.zip"
+  archive="dist/mac复制工具-0.9.3.zip"
 else
   echo "Usage: $0 [m0|m1]" >&2
   exit 2
@@ -37,7 +37,7 @@ for product in $products; do
     display="mac复制工具"
     identifier="local.lrc.clipflow"
     agent=false
-    version="0.8.4"
+    version="0.9.3"
     if [[ -f "Resources/AppIcon.icns" ]]; then
       mkdir -p "$bundle/Contents/Resources"
       cp "Resources/AppIcon.icns" "$bundle/Contents/Resources/AppIcon.icns"
@@ -71,6 +71,9 @@ PLIST
   # invalid. Keep runnable apps on the local disk and deliver a ZIP in the project.
   mkdir -p "$local_apps" dist
   ditto --norsrc --noextattr "$bundle" "$local_apps/${app_name}.app"
+  # Finder shows the outer directory's mtime. Both the reusable build bundle
+  # and an existing ditto installation keep their old dates on an update.
+  touch -m -r "$bundle/Contents/MacOS/$product" "$bundle" "$local_apps/${app_name}.app"
   codesign --verify --strict "$local_apps/${app_name}.app"
 done
 if [[ "$stage" == m1 ]]; then

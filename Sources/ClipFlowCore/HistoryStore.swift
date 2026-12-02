@@ -22,6 +22,10 @@ public struct HistoryRecord: Identifiable, Codable, Sendable {
     public let copiedAt: Date
     public let sourceBundleID: String?
     public let snapshot: PasteboardSnapshot
+    public init(id: UUID, fingerprint: String, copiedAt: Date, sourceBundleID: String?, snapshot: PasteboardSnapshot) {
+        self.id = id; self.fingerprint = fingerprint; self.copiedAt = copiedAt
+        self.sourceBundleID = sourceBundleID; self.snapshot = snapshot
+    }
 }
 
 public struct HistoryStorageStats: Codable, Sendable {
@@ -194,7 +198,7 @@ private struct HistoryManifest: Codable {
 /// delete/clear remove records, but intentionally retain blob files in M1. This is
 /// logical deletion, not secure erasure; the UI must disclose that distinction.
 public actor HistoryStore {
-    private static let schemaVersion = 4
+    private static let schemaVersion = 6
     private static let applicationID: Int64 = 0x43464C57
     private static let maximumSnapshotBytes = 64 * 1024 * 1024
     private let directory: URL
@@ -278,6 +282,21 @@ public actor HistoryStore {
                 try opened.execute("PRAGMA user_version=4")
             }
         }
+        if version < 5 {
+            try opened.transaction {
+                try opened.execute("ALTER TABLE history ADD COLUMN content_key TEXT")
+                try opened.execute("CREATE INDEX history_content_key ON history(content_key)")
+                try opened.execute("PRAGMA user_version=5")
+            }
+        }
+        if version < 6 {
+            try opened.transaction {
+                // A restart between the database commit and saving fixed slots in
+                // UserDefaults must still resolve the old fixed record IDs.
+                try opened.execute("CREATE TABLE IF NOT EXISTS fixed_record_alias (old_id TEXT PRIMARY KEY NOT NULL, record_id TEXT NOT NULL REFERENCES history(id) ON DELETE CASCADE)")
+                try opened.execute("PRAGMA user_version=6")
+            }
+        }
         guard try opened.scalarText("PRAGMA quick_check") == "ok" else { throw HistoryStoreError.corruptIndex }
         do { try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: databaseURL.path) }
         catch { throw HistoryStoreError.fileIO(operation: "设置索引权限") }
@@ -286,9 +305,12 @@ public actor HistoryStore {
     /// nil loads/validates the whole history; production can request just the newest 12.
     /// Any missing/corrupt payload aborts the read and preserves the original database.
     /// IDs only: selecting slots must not materialize all historical image blobs.
-    public func newestIDs(limit: Int) throws -> [UUID] {
+    public func newestIDs(limit: Int, excludingContentKeys: Set<String> = []) throws -> [UUID] {
         guard limit >= 0 else { throw HistoryStoreError.invalidLimit }
-        let query = try database.prepare("SELECT id FROM history ORDER BY sort_index DESC LIMIT \(limit)")
+        let excluded = excludingContentKeys.sorted()
+        let whereClause = excluded.isEmpty ? "" : " WHERE content_key IS NULL OR content_key NOT IN (" + Array(repeating: "?", count: excluded.count).joined(separator: ",") + ")"
+        let query = try database.prepare("SELECT id FROM history" + whereClause + " ORDER BY sort_index DESC LIMIT \(limit)")
+        for (index, key) in excluded.enumerated() { try query.bind(key, at: Int32(index + 1)) }
         var ids: [UUID] = []
         while try query.next() {
             guard let id = UUID(uuidString: try query.text(at: 0)) else { throw HistoryStoreError.corruptIndex }
@@ -342,7 +364,7 @@ public actor HistoryStore {
     }
 
     @discardableResult
-    public func record(snapshot: PasteboardSnapshot, sourceBundleID: String? = nil) throws -> HistoryRecord {
+    public func record(snapshot: PasteboardSnapshot, sourceBundleID: String? = nil, captureID: UUID? = nil, replacingID: UUID? = nil) throws -> HistoryRecord {
         let manifest = try makeManifest(snapshot)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
@@ -350,6 +372,7 @@ public actor HistoryStore {
         do { manifestText = String(decoding: try encoder.encode(manifest), as: UTF8.self) }
         catch { throw HistoryStoreError.invalidSnapshot }
         let fingerprint = snapshot.fingerprint
+        let contentKey = snapshot.contentIdentity
         let now = Date()
         return try database.transaction {
             let sequenceQuery = try database.prepare("SELECT value FROM store_state WHERE key='sort_sequence'")
@@ -357,26 +380,38 @@ public actor HistoryStore {
             let previous = try sequenceQuery.integer(at: 0)
             guard previous >= 0, previous < Int64.max else { throw HistoryStoreError.sortSequenceExhausted }
             let sequence = previous + 1
-            let existing = try database.prepare("SELECT id FROM history WHERE fingerprint=?")
-            try existing.bind(fingerprint, at: 1)
+            let existing = try database.prepare("SELECT id FROM history WHERE content_key=? OR fingerprint=? ORDER BY sort_index DESC LIMIT 1")
+            try existing.bind(contentKey, at: 1)
+            try existing.bind(fingerprint, at: 2)
             let id: UUID
             if try existing.next() {
                 guard let existingID = UUID(uuidString: try existing.text(at: 0)) else { throw HistoryStoreError.corruptIndex }
                 id = existingID
-            } else { id = UUID() }
+            } else if let replacingID, try exists(replacingID) { id = replacingID }
+            else { id = captureID ?? UUID() }
             // Durable payload first, metadata references only after every blob is valid.
             // A crash before COMMIT can leave orphans, never a deliberately committed
             // index pointing at a payload that has not been atomically written/synced.
             for item in snapshot.items {
                 for data in item.representations.values { try persistBlob(data) }
             }
-            let write = try database.prepare("INSERT INTO history(id,fingerprint,copied_at,source_bundle_id,sort_index,manifest) VALUES(?,?,?,?,?,?) ON CONFLICT(fingerprint) DO UPDATE SET copied_at=excluded.copied_at,source_bundle_id=excluded.source_bundle_id,sort_index=excluded.sort_index,manifest=excluded.manifest")
+            if let replacingID, replacingID != id {
+                let remove = try database.prepare("DELETE FROM history WHERE id=?")
+                try remove.bind(replacingID.uuidString, at: 1); _ = try remove.next()
+            }
+            let rebase = try database.prepare("UPDATE prepared_history SET source_fingerprint=? WHERE history_id=? AND (SELECT content_key FROM history WHERE id=?)=?")
+            try rebase.bind(fingerprint, at: 1); try rebase.bind(id.uuidString, at: 2)
+            try rebase.bind(id.uuidString, at: 3); try rebase.bind(contentKey, at: 4); _ = try rebase.next()
+            let invalidate = try database.prepare("DELETE FROM prepared_history WHERE history_id=? AND source_fingerprint<>?")
+            try invalidate.bind(id.uuidString, at: 1); try invalidate.bind(fingerprint, at: 2); _ = try invalidate.next()
+            let write = try database.prepare("INSERT INTO history(id,fingerprint,copied_at,source_bundle_id,sort_index,manifest,content_key) VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET fingerprint=excluded.fingerprint,copied_at=excluded.copied_at,source_bundle_id=excluded.source_bundle_id,sort_index=excluded.sort_index,manifest=excluded.manifest,content_key=excluded.content_key")
             try write.bind(id.uuidString, at: 1)
             try write.bind(fingerprint, at: 2)
             try write.bind(now.timeIntervalSince1970, at: 3)
             try write.bind(sourceBundleID, at: 4)
             try write.bind(sequence, at: 5)
             try write.bind(manifestText, at: 6)
+            try write.bind(contentKey, at: 7)
             _ = try write.next()
             let advance = try database.prepare("UPDATE store_state SET value=? WHERE key='sort_sequence'")
             try advance.bind(sequence, at: 1)
@@ -384,6 +419,99 @@ public actor HistoryStore {
             beforeCommitHookForTesting?()
             return HistoryRecord(id: id, fingerprint: fingerprint, copiedAt: now,
                                  sourceBundleID: sourceBundleID, snapshot: snapshot)
+        }
+    }
+
+    private func exists(_ id: UUID) throws -> Bool {
+        let query = try database.prepare("SELECT id FROM history WHERE id=?")
+        try query.bind(id.uuidString, at: 1)
+        return try query.next()
+    }
+
+    /// Backfill old records once, then merge duplicates in one transaction. Blobs
+    /// remain untouched for recovery. Return aliases so fixed slots keep working.
+    public func consolidateDuplicates(protecting protected: Set<UUID> = []) throws -> [UUID: UUID] {
+        let needsRevision = try database.scalarInteger("SELECT COUNT(*) FROM store_state WHERE key='identity_revision' AND value >= 2") == 0
+        // Only the keys of these older snapshots could differ in this revision.
+        // Avoid decoding a user's entire image history on every app update.
+        let candidates = """
+            content_key IS NULL OR (? AND (
+                instr(manifest,'com.apple.flat-rtfd')>0 OR instr(manifest,'com.bytedance.doubaoime.cross-device-clipboard.remote')>0 OR (
+                    (instr(manifest,'public.rtf')>0 OR instr(manifest,'public.html')>0 OR instr(manifest,'com.adobe.pdf')>0)
+                    AND (instr(manifest,'public.png')>0 OR instr(manifest,'public.tiff')>0 OR instr(manifest,'public.jpeg')>0
+                         OR instr(manifest,'public.heic')>0 OR instr(manifest,'org.webmproject.webp')>0)
+                )
+            ))
+            """
+        let query = try database.prepare("SELECT id FROM history WHERE " + candidates)
+        try query.bind(Int64(needsRevision ? 1 : 0), at: 1)
+        var missing: [UUID] = []
+        while try query.next() {
+            guard let id = UUID(uuidString: try query.text(at: 0)) else { throw HistoryStoreError.corruptIndex }
+            missing.append(id)
+        }
+        let hasDuplicates = try database.scalarInteger("SELECT EXISTS(SELECT 1 FROM history GROUP BY content_key HAVING COUNT(*)>1)")
+        if !missing.isEmpty || hasDuplicates != 0 {
+            let folder = directory.appendingPathComponent("DeduplicationBackups", isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            let path = folder.appendingPathComponent(UUID().uuidString + ".sqlite3").path.replacingOccurrences(of: "'", with: "''")
+            try database.execute("VACUUM INTO '\(path)'")
+        }
+        return try database.transaction {
+            for id in missing {
+                try autoreleasepool {
+                    guard let record = try load(limit: 1, id: id).first else { return }
+                    let update = try database.prepare("UPDATE history SET content_key=? WHERE id=?")
+                    try update.bind(record.snapshot.contentIdentity, at: 1)
+                    try update.bind(id.uuidString, at: 2)
+                    _ = try update.next()
+                }
+            }
+            let groups = try database.prepare("SELECT content_key FROM history GROUP BY content_key HAVING COUNT(*)>1")
+            var keys: [String] = []
+            while try groups.next() { keys.append(try groups.text(at: 0)) }
+            var aliases: [UUID: UUID] = [:]
+            for key in keys {
+                let rows = try database.prepare("SELECT id,sort_index,copied_at FROM history WHERE content_key=? ORDER BY sort_index DESC")
+                try rows.bind(key, at: 1)
+                var ids: [UUID] = []; var newest: Int64 = 0; var date: Double = 0
+                while try rows.next() {
+                    guard let id = UUID(uuidString: try rows.text(at: 0)) else { throw HistoryStoreError.corruptIndex }
+                    if ids.isEmpty { newest = try rows.integer(at: 1); date = try rows.number(at: 2) }
+                    ids.append(id)
+                }
+                guard let winner = ids.first(where: protected.contains) ?? ids.first else { continue }
+                // Preserve completed image bytes when the newest equivalent copy
+                // had not downloaded them yet. No new remote access is required.
+                let transfer = try database.prepare("INSERT INTO prepared_history(history_id,source_fingerprint,fingerprint,manifest,image_count) SELECT ?, (SELECT fingerprint FROM history WHERE id=?), p.fingerprint,p.manifest,p.image_count FROM prepared_history p JOIN history h ON p.history_id=h.id AND p.source_fingerprint=h.fingerprint WHERE h.content_key=? ORDER BY h.sort_index DESC LIMIT 1 ON CONFLICT(history_id) DO NOTHING")
+                try transfer.bind(winner.uuidString, at: 1); try transfer.bind(winner.uuidString, at: 2); try transfer.bind(key, at: 3); _ = try transfer.next()
+                for id in ids where id != winner {
+                    let redirect = try database.prepare("UPDATE fixed_record_alias SET record_id=? WHERE record_id=?")
+                    try redirect.bind(winner.uuidString, at: 1)
+                    try redirect.bind(id.uuidString, at: 2)
+                    _ = try redirect.next()
+                    if protected.contains(id) {
+                        let remember = try database.prepare("INSERT OR REPLACE INTO fixed_record_alias(old_id,record_id) VALUES(?,?)")
+                        try remember.bind(id.uuidString, at: 1)
+                        try remember.bind(winner.uuidString, at: 2)
+                        _ = try remember.next()
+                    }
+                    let remove = try database.prepare("DELETE FROM history WHERE id=?")
+                    try remove.bind(id.uuidString, at: 1); _ = try remove.next(); aliases[id] = winner
+                }
+                let update = try database.prepare("UPDATE history SET sort_index=?,copied_at=? WHERE id=?")
+                try update.bind(newest, at: 1); try update.bind(date, at: 2); try update.bind(winner.uuidString, at: 3); _ = try update.next()
+            }
+            if needsRevision {
+                try database.execute("INSERT OR REPLACE INTO store_state(key,value) VALUES('identity_revision',2)")
+            }
+            let previous = try database.prepare("SELECT old_id,record_id FROM fixed_record_alias")
+            while try previous.next() {
+                guard let old = UUID(uuidString: try previous.text(at: 0)),
+                      let winner = UUID(uuidString: try previous.text(at: 1)) else { throw HistoryStoreError.corruptIndex }
+                if protected.contains(old) { aliases[old] = winner }
+            }
+            return aliases
         }
     }
 
@@ -456,10 +584,11 @@ public actor HistoryStore {
         }
     }
 
-    public func preparedSnapshot(id: UUID) throws -> PasteboardSnapshot? {
-        let query = try database.prepare("SELECT prepared_history.fingerprint,prepared_history.manifest FROM prepared_history JOIN history ON history.id=history_id AND history.fingerprint=source_fingerprint WHERE history_id=?")
+    public func preparedSnapshot(id: UUID, sourceFingerprint: String? = nil) throws -> PasteboardSnapshot? {
+        let query = try database.prepare("SELECT prepared_history.fingerprint,prepared_history.manifest,source_fingerprint FROM prepared_history JOIN history ON history.id=history_id AND history.fingerprint=source_fingerprint WHERE history_id=?")
         try query.bind(id.uuidString, at: 1)
         guard try query.next() else { return nil }
+        if let sourceFingerprint, try query.text(at: 2) != sourceFingerprint { return nil }
         let fingerprint = try query.text(at: 0)
         guard let manifest = try? JSONDecoder().decode(HistoryManifest.self, from: Data(try query.text(at: 1).utf8)) else { throw HistoryStoreError.corruptIndex }
         let snapshot = try materialize(manifest)

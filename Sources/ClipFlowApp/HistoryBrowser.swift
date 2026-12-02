@@ -16,6 +16,7 @@ import PDFKit
     var fixedLabels: [Int: String] = [:]
     var launchEnabled = true, launchStatus = ""
     var monitorPaused=false, richImageMode=true
+    var repeatImagesEnabled = true
     var historyLimit=0, floatingStatus=""
     var onHotkeyCommand: ((String,String) -> Void)?
     var hotkeyScheme: HotKeyScheme = .command
@@ -34,7 +35,7 @@ import PDFKit
             "externalID":lastExternalBundleID,"clipboardMode":clipboardMode,
             "clipboardWait":clipboardWait,"diagnostic":lastDiagnostic,
             "accessibilityTrusted":AXIsProcessTrusted(),"postEventAllowed":CGPreflightPostEventAccess(),
-            "launchEnabled":launchEnabled,"paused":monitorPaused,"historyLimit":historyLimit,"richImageMode":richImageMode,"floatingStatus":floatingStatus,"launchStatus":launchStatus,
+            "repeatImages":repeatImagesEnabled,"launchEnabled":launchEnabled,"paused":monitorPaused,"historyLimit":historyLimit,"richImageMode":richImageMode,"floatingStatus":floatingStatus,"launchStatus":launchStatus,
             "fixedSlots": fixedBindings.keys.sorted().map { ["slot":$0,"title":String((fixedLabels[$0] ?? "").prefix(80))] as [String:Any] }]
         view.callAsyncJavaScript("window.keySettings(payload)",arguments:["payload":payload],in:nil,in:.page,completionHandler:nil)
     }
@@ -72,7 +73,7 @@ import PDFKit
             let id = (body["id"] as? String).flatMap(UUID.init(uuidString:))
             onCommand?(action,id); return
         }
-        if ["floatToggle","richEditable","richImage","launchToggle","launchManage","launchRetry","launchSettings","permissions","pause","direct","clipboard","wait150","wait300","wait500","storage","stats","reload","quit"].contains(action) {
+        if ["repeatImageToggle","floatToggle","richEditable","richImage","launchToggle","launchManage","launchRetry","launchSettings","permissions","pause","direct","clipboard","wait150","wait300","wait500","storage","stats","reload","quit"].contains(action) {
             onCommand?(action,nil); return
         }
         guard let raw = body["id"] as? String, let id = UUID(uuidString: raw) else { return }
@@ -184,7 +185,7 @@ aside{position:static!important;align-self:start;max-height:none!important;heigh
 </div>
 <div class="guide-secondary" aria-label="其他辅助功能">
 <span class="guide-secondary-item"><strong>浮窗速览</strong><kbd>Control+Shift+C</kbd> 开关 12 槽浮窗，点击定位并预览</span>
-<span class="guide-secondary-item"><strong>固定与置顶</strong>前 12 条可固定不滚动；旧记录点“移到第1条”回到首位</span>
+<span class="guide-secondary-item"><strong>固定与置顶</strong>前 12 条可固定不滚动；相同内容自动合并置前；点“移到第1条”同时更新 Command+V</span>
 <span class="guide-secondary-item"><strong>延续粘贴</strong>快捷粘贴或点“复制”后，可继续用 <kbd>Command+V</kbd> 粘贴；<span id="guideSchemeHint">默认 Command，可在高级设置切换 Option</span></span>
 </div>
 </section>
@@ -203,6 +204,7 @@ aside{position:static!important;align-self:start;max-height:none!important;heigh
 <p>最多保存历史条数</p><select id="historyLimit" aria-label="最多保存历史条数" onchange="setLimit(this.value)"><option value="100">100</option><option value="500">500</option><option value="1000">1000</option><option value="5000">5000</option><option value="0" selected>♾️ 不限</option></select>
 <div id="limitConfirmation" hidden style="margin-top:12px;padding:12px;background:#fff4de;border-radius:8px"><p>将上限改为 <strong id="pendingLimit"></strong> 条，并移除最旧的未固定历史；清理前先备份索引。</p><button onclick="confirmLimit()">应用上限并清理</button> <button onclick="cancelLimit()">取消</button></div>
 <p class="note">上限包含固定记录，固定记录不清理。降低上限会移除最旧的未固定记录，首次清理前备份索引；旧数据文件保留，不等于磁盘空间上限。</p>
+<div class="setting-row"><div><strong>空剪贴板重贴图片</strong><p class="note">微信截图或从历史选图后，若剪贴板很快被清空，1 分钟内在本机按 ⌘V 可补回图片。需要辅助功能权限。新复制的内容优先。</p></div><label class="switch"><input id="repeatImages" role="switch" type="checkbox" onchange="send('repeatImageToggle')">允许重贴</label></div>
 <p>钉钉图文粘贴格式</p><div class="segmented" role="group" aria-label="图文粘贴格式"><button id="richEditable" onclick="send('richEditable')">可编辑图文</button><button id="richImage" onclick="send('richImage')">整图兼容</button></div>
 <p class="note">默认“整图兼容”：把已补全的整条钉钉图文合成一张图片，微信、Codex、备忘录等应用都能直接粘贴出完整图文（文字不可单独编辑）。切到“可编辑图文”可保留可编辑文字和独立图片，但需目标软件支持（如备忘录）；原始历史始终保留。</p>
 <p><button onclick="send('floatToggle')">显示／隐藏悬浮窗</button> <span id="floatingStatus" class="note"></span></p>
@@ -259,6 +261,7 @@ window.keySettings = data => {
   $('guideModifier').textContent=data.scheme==='option'?'Option':'Command';
   $('guideSchemeHint').textContent=data.scheme==='option'?'当前为 Option，可在高级设置切回 Command。':'默认 Command，可在高级设置切换 Option。';
   $('launchAtLogin').checked = data.launchEnabled;
+  $('repeatImages').checked = data.repeatImages;
   $('launchStatus').textContent = data.launchStatus;
   const fixed = $('fixedSlots'); fixed.replaceChildren();
   for (const entry of data.fixedSlots || []) {

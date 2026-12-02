@@ -140,7 +140,7 @@ struct PreparedHistoryTests {
         let source = try await store.record(snapshot: .text("source"))
         var db: OpaquePointer?
         #expect(sqlite3_open(dir.appendingPathComponent("history.sqlite3").path, &db) == SQLITE_OK)
-        #expect(sqlite3_exec(db, "DROP TABLE prepared_history; PRAGMA user_version=3", nil, nil, nil) == SQLITE_OK)
+        #expect(sqlite3_exec(db, "DROP INDEX history_content_key; ALTER TABLE history DROP COLUMN content_key; DROP TABLE prepared_history; PRAGMA user_version=3", nil, nil, nil) == SQLITE_OK)
         sqlite3_close(db)
         let upgraded = try HistoryStore(directory: dir)
         #expect(try await upgraded.load().first?.snapshot == source.snapshot)

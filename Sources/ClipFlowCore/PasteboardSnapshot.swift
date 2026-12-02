@@ -62,12 +62,15 @@ public struct PasteboardSnapshot: Codable, Equatable, Sendable {
         ])])
     }
 
-    /// Returns text only for a single item with an explicitly stored UTF-8 representation.
+    /// Returns text only for a single item with a stored UTF-8/UTF-16/Markdown representation.
     /// It does not flatten files, images, multiple items, or attributed formats.
     public var plainText: String? {
         guard items.count == 1 else { return nil }
         for type in [NSPasteboard.PasteboardType.string.rawValue, "net.daringfireball.markdown", "public.markdown", "text/markdown"] {
             if let data = items[0].representations[type], let value = String(data:data,encoding:.utf8) { return value }
+        }
+        for (type, encoding) in [("public.utf16-external-plain-text", String.Encoding.utf16), ("public.utf16-plain-text", .utf16LittleEndian)] {
+            if let data = items[0].representations[type], let value = String(data: data, encoding: encoding) { return value }
         }
         return nil
     }
@@ -124,12 +127,13 @@ public struct PasteboardSnapshot: Codable, Equatable, Sendable {
     /// Constructs all items before clearing the destination. The caller owns change-count
     /// comparisons and restore policy; NSPasteboard exposes no atomic compare-and-swap write.
     @discardableResult
-    public func write(to pasteboard: NSPasteboard, onClaim: ((Int) -> Void)? = nil) throws -> Int {
+    public func write(to pasteboard: NSPasteboard, onlyIfEmptyAt expectedEmptyRevision: Int? = nil, onClaim: ((Int) -> Void)? = nil) throws -> Int {
+        let startingRevision = pasteboard.changeCount
         var outgoing: [NSPasteboardItem] = []
         for (itemIndex, saved) in items.enumerated() {
             guard !saved.representations.isEmpty else { throw PasteboardSnapshotError.emptyItem(itemIndex) }
             let item = NSPasteboardItem()
-            for type in saved.representations.keys.sorted() {
+            for type in saved.representations.keys.sorted(by: { Self.outputTypeOrder($0) < Self.outputTypeOrder($1) }) {
                 try Self.validate(type: type)
                 guard item.setData(saved.representations[type]!, forType: NSPasteboard.PasteboardType(type)) else {
                     throw PasteboardSnapshotError.couldNotSetRepresentation(item: itemIndex, type: type)
@@ -138,12 +142,27 @@ public struct PasteboardSnapshot: Codable, Equatable, Sendable {
             outgoing.append(item)
         }
         // Do not publish temporary/history clipboard payloads through Universal Clipboard.
+        guard pasteboard.changeCount == startingRevision else { throw PasteboardSnapshotError.changedDuringRead }
+        if let expectedEmptyRevision {
+            if #available(macOS 15.4, *), pasteboard.accessBehavior == .alwaysDeny {
+                throw PasteboardSnapshotError.unreadableItems
+            }
+            // A delayed provider can fill an already observed revision. Recheck
+            // both advertised types and items immediately before claiming it.
+            guard startingRevision == expectedEmptyRevision, pasteboard.types?.isEmpty == true,
+                  pasteboard.pasteboardItems?.isEmpty == true, pasteboard.changeCount == expectedEmptyRevision
+            else { throw PasteboardSnapshotError.changedDuringRead }
+        }
         let claimCount = pasteboard.prepareForNewContents(with: .currentHostOnly)
         onClaim?(claimCount)
+        // A different process can copy while AppKit is servicing a callback. Only
+        // mark the revision we actually claimed as ours, including on failure.
+        guard pasteboard.changeCount == claimCount else { throw PasteboardSnapshotError.changedDuringRead }
         if !outgoing.isEmpty && !pasteboard.writeObjects(outgoing) {
             throw PasteboardSnapshotError.couldNotWrite
         }
-        return pasteboard.changeCount
+        guard pasteboard.changeCount == claimCount else { throw PasteboardSnapshotError.changedDuringRead }
+        return claimCount
     }
 
     /// Exact data fingerprint: item order matters; representation dictionary order does not.

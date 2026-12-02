@@ -12,7 +12,8 @@ public struct ShortcutSlots: Codable, Equatable, Sendable {
     public mutating func remove(_ id: UUID) { bindings = bindings.filter { $0.value != id } }
     public func resolve(newest: [UUID]) -> [UUID?] {
         let fixed = Set(bindings.values)
-        var rolling = newest.filter { !fixed.contains($0) }.makeIterator()
+        var seen = Set<UUID>()
+        var rolling = newest.filter { !fixed.contains($0) && seen.insert($0).inserted }.makeIterator()
         return (1...12).map { bindings[$0] ?? rolling.next() }
     }
     public static func load(from defaults: UserDefaults) throws -> Self {

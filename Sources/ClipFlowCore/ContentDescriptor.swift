@@ -19,11 +19,27 @@ public extension PasteboardSnapshot {
         if types.contains(where: isImageType) { return "image" }
         if types.contains("com.adobe.pdf") { return "pdf" }
         if types.contains(NSPasteboard.PasteboardType.rtf.rawValue) || types.contains(NSPasteboard.PasteboardType.html.rawValue) { return "rich" }
-        if types.contains(NSPasteboard.PasteboardType.string.rawValue) { return "text" }
+        if types.contains(where: { [NSPasteboard.PasteboardType.string.rawValue, "public.utf16-external-plain-text", "public.utf16-plain-text"].contains($0) }) { return "text" }
         return "custom"
     }
     var contentKind: String { Self.contentKind(types: items.flatMap { Array($0.representations.keys) }, fileURLs: fileURLs) }
-    var requiresSystemPaste: Bool { contentKind != "text" || items.count != 1 }
+    var requiresSystemPaste: Bool {
+        contentKind != "text" || items.count != 1 || items[0].representations["public.url"] != nil
+    }
+
+    /// Some applications put a preview bitmap beside an entire copied document.
+    /// A right-click image copy may also contain HTML, but it often consists of
+    /// just an img tag. Only meaningful document bodies get mixed-format output.
+    var hasDocumentBesideImage: Bool {
+        guard fileURLs.isEmpty else { return false }
+        return items.contains { item in
+            let reps = item.representations
+            guard reps.keys.contains(where: Self.isImageType) else { return false }
+            if ["com.adobe.pdf", "com.apple.flat-rtfd", "public.rtf"].contains(where: { reps[$0]?.isEmpty == false }) { return true }
+            guard let html = reps["public.html"], let text = HTMLContent.plainText(html) else { return false }
+            return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
     var forSystemPaste: PasteboardSnapshot {
         if contentKind == "file" {
             let urls = fileURLs
@@ -36,7 +52,7 @@ public extension PasteboardSnapshot {
                 .init(representations: [NSPasteboard.PasteboardType.fileURL.rawValue: Data(url.absoluteString.utf8)])
             })
         }
-        if contentKind == "image", !items.isEmpty, items.allSatisfy({ item in item.representations.keys.contains(where: Self.isImageType) }) {
+        if contentKind == "image", !hasDocumentBesideImage, !items.isEmpty, items.allSatisfy({ item in item.representations.keys.contains(where: Self.isImageType) }) {
             return Self(items: items.map { item in
                 .init(representations: item.representations.filter { Self.isImageType($0.key) })
             })

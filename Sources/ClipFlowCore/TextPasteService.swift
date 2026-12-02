@@ -43,22 +43,30 @@ public final class TextPasteService {
 
     public func paste(snapshot: PasteboardSnapshot, targetPID: pid_t, clipboardMode: Bool,
                       waitMilliseconds: Int = 150, keepOnClipboard: Bool = false, restoreClipboard: Bool = true, synchronizeClipboard: Bool = false,
-                      expectedClipboardChangeCount: Int? = nil,
+                      expectedClipboardChangeCount: Int? = nil, previousClipboard: ClipboardBackup? = nil,
+                      onVerifiedClipboard: (ClipboardBackup) -> Void = { _ in },
                       shouldContinue: () -> Bool = { true }, onBoardChange: @escaping (Int) -> Void) async throws -> TextPasteOutcome {
         guard shouldContinue() else { throw TextPasteError.cancelled }
         guard AXIsProcessTrusted(), CGPreflightPostEventAccess() else { throw TextPasteError.permission }
         guard !IsSecureEventInputEnabled() else { throw TextPasteError.secureInput }
         try checkFocus(targetPID)
-        let snapshot = try snapshot.materializingImageFiles().forSystemPaste
-        try snapshot.validateFileReferences()
+        let board = NSPasteboard.general
+        let before = expectedClipboardChangeCount ?? board.changeCount
+        let snapshot = try ClipboardMaterializer.prepare(snapshot)
         let text = snapshot.plainText
-        let preserveFormats = snapshot.requiresSystemPaste
+        let chunks = !clipboardMode && !keepOnClipboard && !snapshot.requiresSystemPaste ? text.flatMap(Self.unicodeChunks) : nil
+        // Only callers requesting temporary system paste need a strict backup.
+        // The app retains the selection for a subsequent physical Command+V.
+        let restoreOriginal = chunks == nil && restoreClipboard && !keepOnClipboard
+        let original = restoreOriginal ? try PasteboardSnapshot.capture(from: board) : nil
+        let backup = original.map { ClipboardBackup(revision: before, snapshot: $0) } ?? previousClipboard
+        guard board.changeCount == before else { throw TextPasteError.clipboardChanged }
+        let revision = chunks == nil || synchronizeClipboard
+            ? try ClipboardMaterializer.write(snapshot, to: board, previous: backup, onChange: onBoardChange)
+            : nil
+        if let revision { onVerifiedClipboard(ClipboardBackup(revision: revision, snapshot: snapshot)) }
 
-        if !keepOnClipboard, !clipboardMode, !preserveFormats, let text, let chunks = Self.unicodeChunks(text) {
-            let board = NSPasteboard.general
-            if let expectedClipboardChangeCount, board.changeCount != expectedClipboardChangeCount { throw TextPasteError.clipboardChanged }
-            let selection = synchronizeClipboard ? try PasteboardLease(board: board, replacement: snapshot,
-                preserveOriginal: false, onChange: onBoardChange) : nil
+        if let chunks {
             for units in chunks {
                 guard shouldContinue() else { throw TextPasteError.cancelled }
                 try checkFocus(targetPID)
@@ -66,56 +74,71 @@ public final class TextPasteService {
                 try post(units: units)
             }
             try await Task.sleep(nanoseconds: 5_000_000)
-            let kept = selection?.keepReplacementIfOwned() ?? true
-            return TextPasteOutcome(path: synchronizeClipboard ? "unicode+clipboard-retained; receipt unconfirmed" : "unicode; receipt unconfirmed", restoreSkipped: !kept)
+            return TextPasteOutcome(path: synchronizeClipboard ? "unicode+clipboard-retained; receipt unconfirmed" : "unicode; receipt unconfirmed",
+                                    restoreSkipped: revision.map { board.changeCount != $0 } ?? false)
         }
 
-        let board = NSPasteboard.general
-        if let expectedClipboardChangeCount, board.changeCount != expectedClipboardChangeCount { throw TextPasteError.clipboardChanged }
-        // Selecting history is a clipboard replacement. Do not require reading an
-        // unrelated current owner (which may be transient, concealed or unavailable).
-        let lease = try PasteboardLease(board: board, replacement: snapshot.forSystemPaste,
-            preserveOriginal: restoreClipboard && !keepOnClipboard, onChange: onBoardChange)
-        var restored = false
+        func restoreIfOwned() throws {
+            if let original, board.changeCount == revision {
+                _ = try original.write(to: board, onClaim: onBoardChange)
+            }
+        }
         do {
             try await Task.sleep(nanoseconds: 10_000_000)
             guard shouldContinue() else { throw TextPasteError.cancelled }
             try checkFocus(targetPID)
             guard !IsSecureEventInputEnabled() else { throw TextPasteError.secureInput }
-            guard lease.stillOwnsClipboard else { throw TextPasteError.clipboardChanged }
-            guard let source = CGEventSource(stateID: .privateState),
-                  let down = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: true),
-                  let up = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: false) else { throw TextPasteError.eventCreation }
+            guard board.changeCount == revision else { throw TextPasteError.clipboardChanged }
+            let source = try Self.inputSource()
+            guard let down = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true),
+                  let up = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false) else { throw TextPasteError.eventCreation }
             down.flags = .maskCommand; up.flags = .maskCommand
-            down.post(tap: .cghidEventTap); up.post(tap: .cghidEventTap)
+            down.post(tap: .cghidEventTap)
+            // Balance the pair before returning, even if settings change.
+            try? await Task.sleep(nanoseconds: 8_000_000)
+            up.post(tap: .cghidEventTap)
             let boundedWait = min(2000, max(10, waitMilliseconds))
             try await Task.sleep(nanoseconds: UInt64(boundedWait) * 1_000_000)
         } catch {
-            // Restore errors must remain observable rather than being silently swallowed.
-            _ = try lease.restoreIfOwned()
+            try restoreIfOwned()
             throw error
         }
-        if keepOnClipboard || !restoreClipboard {
-            let kept = lease.keepReplacementIfOwned()
-            return TextPasteOutcome(path: "clipboard-retained; receipt unconfirmed", restoreSkipped: !kept)
-        }
-        restored = try lease.restoreIfOwned()
-        return TextPasteOutcome(path: "clipboard; heuristic wait, receipt unconfirmed", restoreSkipped: !restored)
+        let changed = board.changeCount != revision
+        try restoreIfOwned()
+        return TextPasteOutcome(path: restoreOriginal ? "clipboard; heuristic wait, receipt unconfirmed" : "clipboard-retained; receipt unconfirmed",
+                                restoreSkipped: changed)
+    }
+
+    /// These events coexist with the user's physical Command+A/V. Explicitly
+    /// permit local input during injection and disable the suppression interval.
+    static func inputSource() throws -> CGEventSource {
+        guard let source = CGEventSource(stateID: .privateState) else { throw TextPasteError.eventCreation }
+        source.localEventsSuppressionInterval = 0
+        let through: CGEventFilterMask = [.permitLocalKeyboardEvents, .permitLocalMouseEvents, .permitSystemDefinedEvents]
+        source.setLocalEventsFilterDuringSuppressionState(through, state: .eventSuppressionStateSuppressionInterval)
+        return source
     }
 
     private func checkFocus(_ pid: pid_t) throws {
         guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { throw TextPasteError.focusChanged }
     }
 
-    private func post(units: [UniChar]) throws {
-        guard let source = CGEventSource(stateID: .privateState),
-              let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
-              let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false) else { throw TextPasteError.eventCreation }
+    /// A synthetic Unicode event has no physical A key. Some receivers ignore its
+    /// Unicode string and retranslate the keycode against the held Command modifier.
+    public static let unicodeVirtualKey: CGKeyCode = 0xFFFF
+    static func unicodeEvents(_ units: [UniChar]) throws -> (CGEvent, CGEvent) {
+        let source = try inputSource()
+        guard let down = CGEvent(keyboardEventSource: source, virtualKey: unicodeVirtualKey, keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: unicodeVirtualKey, keyDown: false) else { throw TextPasteError.eventCreation }
         down.flags = []; up.flags = []
         units.withUnsafeBufferPointer { buffer in
             down.keyboardSetUnicodeString(stringLength: units.count, unicodeString: buffer.baseAddress)
             up.keyboardSetUnicodeString(stringLength: units.count, unicodeString: buffer.baseAddress)
         }
+        return (down, up)
+    }
+    private func post(units: [UniChar]) throws {
+        let (down, up) = try Self.unicodeEvents(units)
         down.post(tap: .cghidEventTap); up.post(tap: .cghidEventTap)
     }
 }

@@ -43,7 +43,7 @@ struct ExtendedHistoryTests {
         let b = try await store.record(snapshot:.text("B"))
         let c = try await store.record(snapshot:.text("C"))
         let originalDate = try await store.load(id:a.id).first?.copiedAt
-        try sql(dir,"UPDATE history SET pinned_rank=2 WHERE id='\(a.id.uuidString)'; UPDATE history SET pinned_rank=1 WHERE id='\(b.id.uuidString)'; DROP TABLE prepared_history; PRAGMA user_version=2")
+        try sql(dir,"UPDATE history SET pinned_rank=2 WHERE id='\(a.id.uuidString)'; UPDATE history SET pinned_rank=1 WHERE id='\(b.id.uuidString)'; DROP INDEX history_content_key; ALTER TABLE history DROP COLUMN content_key; DROP TABLE prepared_history; PRAGMA user_version=2")
         let migrated = try HistoryStore(directory:dir)
         #expect(try await migrated.load().map(\.id) == [a.id,b.id,c.id])
         #expect(try await migrated.pinnedIDs().isEmpty)
@@ -56,7 +56,7 @@ struct ExtendedHistoryTests {
         let store = try HistoryStore(directory:dir)
         let old = try await store.record(snapshot:.text("older searchable 中文"))
         for index in 0..<20 { _ = try await store.record(snapshot:.text("entry \(index)")) }
-        try sql(dir,"DROP TABLE prepared_history; ALTER TABLE history DROP COLUMN pinned_rank; PRAGMA user_version=1")
+        try sql(dir,"DROP INDEX history_content_key; ALTER TABLE history DROP COLUMN content_key; DROP TABLE prepared_history; ALTER TABLE history DROP COLUMN pinned_rank; PRAGMA user_version=1")
         let migrated = try HistoryStore(directory:dir)
         #expect(try await migrated.load().count == 21)
         #expect(try await migrated.summaries(query:"searchable").map(\.id) == [old.id])
