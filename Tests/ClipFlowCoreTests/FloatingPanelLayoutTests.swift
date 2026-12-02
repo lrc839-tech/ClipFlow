@@ -10,10 +10,20 @@ struct FloatingPanelLayoutTests {
             #expect(abs(sizes.reduce(0,+)-240) < 0.001)
             #expect(sizes.allSatisfy { $0 > 0 })
             if let focus {
-                #expect(sizes[focus] > 40)
+                #expect(sizes[focus] > 28 && sizes[focus] < 34)
                 #expect(sizes[(focus+6)%12] < 20)
                 #expect(sizes[focus == 11 ? 10 : focus+1] > sizes[(focus+6)%12])
             } else { #expect(sizes.allSatisfy { abs($0-20) < 0.001 }) }
+        }
+    }
+    @Test func hoverMovesRowBoundariesByLessThanOneRow() {
+        for focus in 0..<12 {
+            var boundary: CGFloat = 0
+            let heights = FloatingPanelLayout.rowHeights(available: 240, hovered: focus)
+            for (index, height) in heights.enumerated() {
+                boundary += height
+                #expect(abs(boundary - CGFloat(index + 1) * 20) < 13)
+            }
         }
     }
     @Test func invalidHoverAndZeroSpaceRemainStable() {
@@ -38,11 +48,5 @@ struct HistoryRevealTests {
         #expect(try await store.pageOffset(containing:ids[0]) == 0)
         try await store.delete(id:ids[0])
         #expect(try await store.pageOffset(containing:ids[0]) == nil)
-    }
-    @Test func largerDockFocusRemainsWithinTheSameWindow() {
-        let heights=FloatingPanelLayout.rowHeights(available:240,hovered:5)
-        #expect(heights[5] >= 70)
-        #expect(heights[5]/heights[0] > 5)
-        #expect(abs(heights.reduce(0,+)-240) < 0.001)
     }
 }

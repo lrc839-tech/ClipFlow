@@ -39,7 +39,7 @@ def main():
     if info.get('CFBundleIdentifier') != 'local.lrc.clipflow':
         parser.error('unexpected bundle identifier')
     version = info['CFBundleShortVersionString']
-    if version not in ('0.8.4', '0.9.0', '0.9.1', '0.9.2', '0.9.3'):
+    if version not in ('0.8.4', '0.9.0', '0.9.1', '0.9.2', '0.9.3', '0.9.11'):
         parser.error('update the installation guide and release version before packaging')
     binary = app / 'Contents/MacOS' / info['CFBundleExecutable']
     if run('/usr/bin/lipo', '-archs', str(binary)).strip() != 'arm64':
@@ -47,7 +47,7 @@ def main():
     run('/usr/bin/codesign', '--verify', '--strict', str(app))
     before = digest(binary)
     guide = (ROOT / 'docs/INSTALL.md').read_text()
-    if version in ('0.9.0', '0.9.1', '0.9.2', '0.9.3') and not args.public_release:
+    if version != '0.8.4' and not args.public_release:
         guide = f'本机试用版 {version}，尚未发布 GitHub。请以本包版本为准。\n\n' + guide
     args.output_dir.mkdir(parents=True, exist_ok=True)
     output = args.output_dir.resolve() / f'mac-copy-tool-{version}-macOS-arm64.dmg'

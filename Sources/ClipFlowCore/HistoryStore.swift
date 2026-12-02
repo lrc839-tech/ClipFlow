@@ -516,9 +516,44 @@ public actor HistoryStore {
     }
 
     public func summaries(query: String = "", kind: String = "", offset: Int = 0, limit: Int = 50) throws -> [HistorySummary] {
-        let rows = try database.prepare("SELECT id,copied_at,manifest,COALESCE((SELECT image_count FROM prepared_history WHERE history_id=history.id AND source_fingerprint=history.fingerprint),0) FROM history ORDER BY sort_index DESC")
+        try scanSummaries(query: query, kind: kind, offset: offset, limit: limit,
+                          from: nil, until: nil, countAll: false).rows
+    }
+
+    public func summaryPage(query: String = "", kind: String = "", offset: Int = 0,
+                            from: Double? = nil, until: Double? = nil)
+    throws -> (rows: [HistorySummary], total: Int, offset: Int) {
+        if query.isEmpty && kind.isEmpty {
+            let count = try database.prepare("SELECT COUNT(*) FROM history WHERE copied_at >= ? AND copied_at < ?")
+            try count.bind(from ?? -Double.greatestFiniteMagnitude, at: 1)
+            try count.bind(until ?? Double.greatestFiniteMagnitude, at: 2)
+            guard try count.next() else { throw HistoryStoreError.corruptIndex }
+            let total = Int(try count.integer(at: 0))
+            let page = min(max(0, offset) / 20 * 20, max(0, total - 1) / 20 * 20)
+            let result = try scanSummaries(query: query, kind: kind, offset: page, limit: 20,
+                                           from: from, until: until, countAll: false)
+            return (result.rows, total, page)
+        }
+        return try scanSummaries(query: query, kind: kind, offset: max(0, offset) / 20 * 20, limit: 20,
+                          from: from, until: until, countAll: true)
+    }
+
+    private func scanSummaries(query: String, kind: String, offset: Int, limit: Int,
+                               from: Double?, until: Double?, countAll: Bool)
+    throws -> (rows: [HistorySummary], total: Int, offset: Int) {
+        let fastPage = query.isEmpty && kind.isEmpty && !countAll
+        let sqlPage = fastPage ? " LIMIT ? OFFSET ?" : ""
+        let rows = try database.prepare("SELECT id,copied_at,manifest,COALESCE((SELECT image_count FROM prepared_history WHERE history_id=history.id AND source_fingerprint=history.fingerprint),0) FROM history WHERE copied_at >= ? AND copied_at < ? ORDER BY sort_index DESC" + sqlPage)
+        try rows.bind(from ?? -Double.greatestFiniteMagnitude, at: 1)
+        try rows.bind(until ?? Double.greatestFiniteMagnitude, at: 2)
+        let start = fastPage ? 0 : max(0, offset)
+        let size = min(100, max(1, limit))
+        if fastPage {
+            try rows.bind(Int64(size), at: 3)
+            try rows.bind(Int64(max(0, offset)), at: 4)
+        }
         var result: [HistorySummary] = []
-        var skipped = 0
+        var total = 0
         while try rows.next() {
             guard let id = UUID(uuidString: try rows.text(at: 0)),
                   let manifest = try? JSONDecoder().decode(HistoryManifest.self, from: Data(try rows.text(at: 2).utf8)) else { throw HistoryStoreError.corruptIndex }
@@ -528,11 +563,22 @@ public actor HistoryStore {
             if !kind.isEmpty && category != kind { continue }
             let preview = category == "image" ? "图片" : category == "file" ? partial.fileURLs.map(\.lastPathComponent).joined(separator: "、") : (partial.plainText ?? ["pdf":"PDF 文档", "rich":"富文本", "custom":"自定义格式"][category] ?? category)
             if !query.isEmpty && !preview.localizedCaseInsensitiveContains(query) && !(partial.plainText ?? "").localizedCaseInsensitiveContains(query) && !types.joined(separator: " ").localizedCaseInsensitiveContains(query) { continue }
-            if skipped < max(0,offset) { skipped += 1; continue }
-            result.append(HistorySummary(id: id, preview: String(preview.prefix(500)), kind: category, pinned: false, copiedAt: try rows.number(at: 1), types: types, files: category == "file" ? partial.fileURLs.map(HistoryFilePresentation.init) : [], readyImageCount: Int(try rows.integer(at: 3))))
-            if result.count >= min(100,max(1,limit)) { break }
+            let index = total
+            total += 1
+            if index < start {
+                guard countAll else { continue }
+                if index % size == 0 { result.removeAll(keepingCapacity: true) }
+            } else if index == start {
+                result.removeAll(keepingCapacity: true)
+            } else if index - start >= size {
+                continue
+            }
+            let excerpt = preview.count > 500 ? String(preview.prefix(500)) + "…" : preview
+            result.append(HistorySummary(id: id, preview: excerpt, kind: category, pinned: false, copiedAt: try rows.number(at: 1), types: types, files: category == "file" ? partial.fileURLs.map(HistoryFilePresentation.init) : [], readyImageCount: Int(try rows.integer(at: 3))))
+            if !countAll && result.count == size { break }
         }
-        return result
+        let resolvedOffset = countAll ? min(start, max(0, total - 1) / size * size) : start
+        return (result, total, resolvedOffset)
     }
 
     private func presentationSnapshot(_ manifest: HistoryManifest) throws -> PasteboardSnapshot {

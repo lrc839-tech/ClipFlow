@@ -4,6 +4,27 @@ import CSQLite
 @testable import ClipFlowCore
 
 struct ExtendedHistoryTests {
+    @Test func dateAndTextFiltersKeepPageTotalsAndClampPastLastPage() async throws {
+        let folder = try directory()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = try HistoryStore(directory: folder)
+        for index in 0..<45 {
+            _ = try await store.record(snapshot: .text("entry \(index)"))
+        }
+        try sql(folder, "UPDATE history SET copied_at = sort_index * 10")
+        let page = try await store.summaryPage(from: 100, until: 320)
+        #expect(page.total == 22)
+        #expect(page.rows.count == 20)
+        #expect(page.rows.first?.copiedAt == 310)
+        let last = try await store.summaryPage(query: "entry", kind: "text", offset: 80,
+                                               from: 100, until: 320)
+        #expect(last.offset == 20)
+        #expect(last.total == 22)
+        #expect(last.rows.map(\.copiedAt) == [110, 100])
+        let empty = try await store.summaryPage(query: "missing", offset: 20)
+        #expect(empty.rows.isEmpty && empty.total == 0 && empty.offset == 0)
+    }
+
     func directory() throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)

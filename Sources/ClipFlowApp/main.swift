@@ -30,7 +30,6 @@ final class ClipFlowDelegate: NSObject, NSApplicationDelegate {
     private var lastExternalApplication: NSRunningApplication?
     private var registrations: [HotKeyRegistration] = []
     private var records: [HistoryRecord] = []
-    private var lastRevealedRecordID: UUID?
     private var slotRecords: [HistoryRecord?] = Array(repeating: nil, count: 12)
     private var fixedSlots = ShortcutSlots()
     private let floating = FloatingHistoryPanel()
@@ -80,6 +79,7 @@ final class ClipFlowDelegate: NSObject, NSApplicationDelegate {
         onUnavailable: { [weak self] in self?.diagnostic("当前无法为 ⌘V 补回图片，可用原图片的快捷槽再次粘贴。") })
     private var repeatImagesEnabled = UserDefaults.standard.object(forKey: "repeatEmptyImage.v1") as? Bool ?? true
     private var externalClipboardChanges = 0
+    private var awaitingPermissionReturn = false
     private var quitting = false
     private var clipboardMode = UserDefaults.standard.bool(forKey: "clipboardTextMode")
     private var clipboardWait = max(150, UserDefaults.standard.integer(forKey: "clipboardWaitMilliseconds"))
@@ -116,13 +116,9 @@ final class ClipFlowDelegate: NSObject, NSApplicationDelegate {
         monitor.paused = UserDefaults.standard.bool(forKey: "monitorPaused")
         floatingHotkey.onToggle = { [weak self] in self?.toggleFloating() }
         floatingHotkey.register()
-        floating.onHoverChange = { [weak self] in self?.writeReport() }
-        floating.onSelect = { [weak self] id,_ in
-            guard let self else { return }
-            self.showWindow()
-            self.browser.reveal(id)
-            self.lastRevealedRecordID = id
-            self.writeReport()
+        floating.onSelect = { [weak self] id, slot in
+            guard let self, let record = self.slotRecords[slot - 1], record.id == id else { return }
+            self.enqueuePaste(slot, clickedRecord: record)
         }
         loginLaunch.start()
         makeWindow()
@@ -449,7 +445,7 @@ final class ClipFlowDelegate: NSObject, NSApplicationDelegate {
         var errorDescription: String? { "这条记录的图片正在补全，请完成后再粘贴。" }
     }
 
-    private func enqueuePaste(_ slot: Int) {
+    private func enqueuePaste(_ slot: Int, clickedRecord: HistoryRecord? = nil) {
         guard !quitting, let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
               pid != ProcessInfo.processInfo.processIdentifier else {
             diagnostic("请先聚焦目标应用的输入位置。", beep: true); return
@@ -463,7 +459,7 @@ final class ClipFlowDelegate: NSObject, NSApplicationDelegate {
             diagnostic("新复制的内容尚未就绪，已保留系统剪贴板等待补齐；请稍后再按快捷键。", beep: true)
             return
         }
-        let selected = slotRecords.indices.contains(slot - 1) ? slotRecords[slot - 1] : nil
+        let selected = clickedRecord ?? (slotRecords.indices.contains(slot - 1) ? slotRecords[slot - 1] : nil)
         pasteActions.enqueue(.paste(selected, slot, pid, DispatchTime.now().uptimeNanoseconds, takeover.revision, intent))
     }
 
@@ -620,7 +616,52 @@ final class ClipFlowDelegate: NSObject, NSApplicationDelegate {
     @objc private func useCommand() { configureHotkeys("hotkeysCommand") }
     @objc private func useOption() { configureHotkeys("hotkeysOption") }
     @objc private func recheck() { configureHotkeys("hotkeysRetry") }
-    @objc private func openPermissions() { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!) }
+    @objc private func openPermissions() {
+        let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
+        awaitingPermissionReturn = !(AXIsProcessTrusted() && CGPreflightPostEventAccess())
+        if !NSWorkspace.shared.open(url) { awaitingPermissionReturn = false }
+    }
+
+    private func showPermissionRestartHint() {
+        guard awaitingPermissionReturn, window.isVisible, window.attachedSheet == nil else { return }
+        awaitingPermissionReturn = false
+        let alert = NSAlert()
+        if AXIsProcessTrusted() && CGPreflightPostEventAccess() {
+            alert.messageText = "授权已开启"
+            alert.informativeText = "点击下方按钮，工具会退出并自动重新打开。"
+        } else {
+            alert.messageText = "开启授权后请退出并重开"
+            alert.informativeText = "如果已经在系统设置中开启辅助功能，可点击下方按钮让工具自动重开。"
+        }
+        alert.addButton(withTitle: "退出并重新打开")
+        alert.addButton(withTitle: "稍后")
+        alert.beginSheetModal(for: window) { [weak self] response in
+            if response == .alertFirstButtonReturn { self?.restartAfterPermissionChange() }
+        }
+    }
+    private func restartAfterPermissionChange() {
+        guard !quitting else { return }
+        let launcher = Process()
+        launcher.executableURL = URL(fileURLWithPath: "/bin/sh")
+        // Let the normal AppKit shutdown drain pending history writes before
+        // Launch Services can resolve the app path to a fresh process.
+        launcher.arguments = ["-c", """
+            attempts=0
+            while kill -0 "$1" 2>/dev/null; do
+                [ "$attempts" -lt 600 ] || exit 1
+                attempts=$((attempts + 1))
+                /bin/sleep 0.1
+            done
+            exec /usr/bin/open "$2"
+            """, "clipflow-relaunch", String(ProcessInfo.processInfo.processIdentifier), Bundle.main.bundleURL.path]
+        do {
+            try launcher.run()
+            NSApp.terminate(nil)
+        } catch {
+            diagnostic("无法自动重新打开，请按 ⌘Q 退出后从访达打开。", beep: true)
+        }
+    }
+
     @objc private func openStorage() { NSWorkspace.shared.open(directory) }
     @objc private func showStats() {
         guard let store else { return }
@@ -633,14 +674,14 @@ final class ClipFlowDelegate: NSObject, NSApplicationDelegate {
 
     private func writeReport() {
         let logs = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/ClipFlow")
-        var report: [String: Any] = ["stage": "v0.9.3-wechat-screenshot", "appVersion": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "",
+        var report: [String: Any] = ["stage": "v0.9.4-floating-paste", "appVersion": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "",
             "launchAtLoginDesired": loginLaunch.desiredEnabled, "launchAtLoginState": loginLaunch.state.rawValue,
             "fixedSlots": Dictionary(uniqueKeysWithValues: fixedSlots.bindings.map { (String($0.key), $0.value.uuidString) }),
             "historyLimit": historyLimit, "richImageMode": richImageMode, "floatingHotkeyStatus": floatingHotkey.statusText, "floatingVisible": floating.isVisible, "floatingHoveredSlot": floating.hoveredSlot ?? 0,
             "ready": ready, "paused": monitor?.paused ?? true,
             "accessibilityTrusted": AXIsProcessTrusted(), "postEventAllowed": CGPreflightPostEventAccess(),
             "autoCompleteDingTalkImages": autoCompleteImages, "pendingImageCount": pendingImageIDs.count, "statusClickOpensSettings": statusItem.menu == nil && statusItem.button?.action == #selector(showWindow),
-            "floatingThumbnailCount": menuThumbnails.count, "lastRevealedRecordID": lastRevealedRecordID?.uuidString ?? "",
+            "floatingThumbnailCount": menuThumbnails.count,
             "savedCopiesThisRun": savedCopies, "cachedRecordIDsNewestFirst": records.map { $0.id.uuidString },
             "hotkeyTakeoverEnabled": takeover.settings.enabled,
             "hotkeyScheme": takeover.settings.scheme.rawValue,
@@ -663,10 +704,14 @@ final class ClipFlowDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         showWindow()
+        showPermissionRestartHint()
         return true
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
-    func applicationDidBecomeActive(_ notification: Notification) { refreshHotKeys() }
+    func applicationDidBecomeActive(_ notification: Notification) {
+        refreshHotKeys()
+        showPermissionRestartHint()
+    }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         imageRepeat.reset(); monitor?.stop(); quitting = true; takeover.stop(); floatingHotkey.unregister()

@@ -10,7 +10,7 @@ if [[ "$stage" == m0 ]]; then
 elif [[ "$stage" == m1 ]]; then
   products=(ClipFlowApp)
   local_apps="${CLIPFLOW_INSTALL_DIR:-$HOME/Applications}"
-  archive="dist/mac复制工具-0.9.3.zip"
+  archive="dist/mac复制工具-0.9.11.zip"
 else
   echo "Usage: $0 [m0|m1]" >&2
   exit 2
@@ -37,7 +37,7 @@ for product in $products; do
     display="mac复制工具"
     identifier="local.lrc.clipflow"
     agent=false
-    version="0.9.3"
+    version="0.9.11"
     if [[ -f "Resources/AppIcon.icns" ]]; then
       mkdir -p "$bundle/Contents/Resources"
       cp "Resources/AppIcon.icns" "$bundle/Contents/Resources/AppIcon.icns"

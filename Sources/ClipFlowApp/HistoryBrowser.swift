@@ -40,10 +40,11 @@ import PDFKit
         view.callAsyncJavaScript("window.keySettings(payload)",arguments:["payload":payload],in:nil,in:.page,completionHandler:nil)
     }
     private var query = "", kind = ""
-    private var offset = 0, generation = 0
+    private var fromDate: Double?, untilDate: Double?
+    private var offset = 0, generation = 0, listRequest = 0
     private var revealID: UUID?
     func reveal(_ id: UUID) {
-        query = ""; kind = ""; revealID = id
+        query = ""; kind = ""; fromDate = nil; untilDate = nil; revealID = id
         refresh()
     }
     override init() {
@@ -65,9 +66,31 @@ import PDFKit
             onHotkeyCommand?(action,String((body["value"] as? String ?? "").prefix(50_000))); return
         }
         if action == "list" {
+            guard let request = body["request"] as? Int, request > listRequest else { return }
+            listRequest = request
+            let dayRange: DateInterval?
+            if let timestamp = body["day"] {
+                guard let seconds = timestamp as? Double, seconds.isFinite else {
+                    listFailed("无法读取所选日期。", request: request)
+                    return
+                }
+                let date = Date(timeIntervalSince1970: seconds)
+                let calendar = Calendar.current
+                guard date <= Date(), let day = calendar.dateInterval(of: .day, for: date) else {
+                    listFailed("日期不能晚于今天。", request: request)
+                    return
+                }
+                dayRange = day
+            } else {
+                dayRange = nil
+            }
             revealID = nil
+            previewGeneration += 1
             query = String((body["query"] as? String ?? "").prefix(300)); kind = body["kind"] as? String ?? ""
-            offset = max(0, min(1_000_000, body["offset"] as? Int ?? 0)); refresh(); return
+            fromDate = dayRange?.start.timeIntervalSince1970
+            untilDate = dayRange?.end.timeIntervalSince1970
+            offset = max(0, body["offset"] as? Int ?? 0) / 20 * 20
+            refresh(); return
         }
         if action == "fixCurrent" || action.hasPrefix("historyLimit:") || action.hasPrefix("fixSlot:") || action.hasPrefix("unfixSlot:") {
             let id = (body["id"] as? String).flatMap(UUID.init(uuidString:))
@@ -83,18 +106,20 @@ import PDFKit
     func refresh() {
         guard let store else { return }
         generation += 1
-        let current = generation, q = query, filter = kind, requested = revealID, oldPage = offset
+        let current = generation, request = listRequest, q = query, filter = kind, requested = revealID, oldPage = offset
+        let from = fromDate, until = untilDate
         Task {
             do {
                 let page: Int
                 if let requested {
-                    guard let found = try await store.pageOffset(containing:requested) else {
+                    guard let found = try await store.pageOffset(containing:requested, pageSize: 20) else {
                         guard current == generation else { return }
                         revealID = nil; notify("该历史记录已不存在，请刷新后重选。"); return
                     }
                     page = found
                 } else { page = oldPage }
-                let rows = try await store.summaries(query: q, kind: filter, offset: page, limit: 50)
+                let result = try await store.summaryPage(query: q, kind: filter, offset: page, from: from, until: until)
+                let rows = result.rows
                 guard current == generation else { return }
                 let data = try JSONEncoder().encode(rows)
                 var object = try JSONSerialization.jsonObject(with: data) as! [[String: Any]]
@@ -111,8 +136,8 @@ import PDFKit
                 }
                 let stats = try await store.stats()
                 guard current == generation else { return }
-                offset = page
-                send(["rows":object,"total":stats.recordCount,"offset":page,"bytes":stats.totalBytes,"focusID":requested?.uuidString ?? ""])
+                offset = result.offset
+                send(["rows":object,"total":stats.recordCount,"matches":result.total,"offset":result.offset,"bytes":stats.totalBytes,"focusID":requested?.uuidString ?? "", "request":request])
                 if let requested { revealID = nil; preview(requested) }
                 for row in rows {
                     guard current == generation else { return }
@@ -125,8 +150,14 @@ import PDFKit
                 if let requested, current == generation {
                     view.callAsyncJavaScript("window.focusHistory(id,true)",arguments:["id":requested.uuidString],in:nil,in:.page,completionHandler:nil)
                 }
-            } catch { notify(error.localizedDescription) }
+            } catch {
+                if current == generation { listFailed(error.localizedDescription, request: request) }
+            }
         }
+    }
+    private func listFailed(_ message: String, request: Int) {
+        view.callAsyncJavaScript("window.listFailed(message,request)", arguments: ["message":message,"request":request],
+                                 in: nil, in: .page, completionHandler: nil)
     }
     func notify(_ message: String) {
         view.callAsyncJavaScript("document.getElementById('status').textContent=message", arguments: ["message":message], in: nil, in: .page, completionHandler: nil)
@@ -140,13 +171,18 @@ import PDFKit
     private func preview(_ id: UUID) {
         guard let store else { return }
         previewGeneration += 1
-        let token = previewGeneration
-        view.callAsyncJavaScript("window.beginPreview(id)",arguments:["id":id.uuidString],in:nil,in:.page,completionHandler:nil)
+        let token = previewGeneration, request = listRequest
+        view.callAsyncJavaScript("window.beginPreview(id,request)",arguments:["id":id.uuidString,"request":request],in:nil,in:.page,completionHandler:nil)
         Task {
             do {
                 let images = try await imagePreviews.images(id: id, store: store, size: 1100, limit: 12)
-                guard token == previewGeneration, let row = try await store.load(limit: 1, id: id).first else { return }
+                guard token == previewGeneration else { return }
+                guard let row = try await store.load(limit: 1, id: id).first else {
+                    if token == previewGeneration { previewFailed("该记录已不存在。", id: id, request: request) }
+                    return
+                }
                 let prepared = try await store.preparedSnapshot(id: id)
+                guard token == previewGeneration else { return }
                 let snap = prepared ?? row.snapshot
                 var urls = images.map(\.dataURL)
                 if snap.contentKind != "file", urls.isEmpty, let data = snap.items.first?.representations["com.adobe.pdf"], let page = PDFDocument(data:data)?.page(at:0),
@@ -157,9 +193,15 @@ import PDFKit
                 guard token == previewGeneration else { return }
                 let text = String((snap.plainText ?? snap.summary).prefix(50_000))
                 let files = snap.contentKind == "file" ? filePayload(snap.fileURLs.map(HistoryFilePresentation.init)) : []
-                view.callAsyncJavaScript("window.preview(text,urls,files,id)",arguments:["text":text,"urls":urls,"files":files,"id":id.uuidString],in:nil,in:.page,completionHandler:nil)
-            } catch { if token == previewGeneration { notify(error.localizedDescription) } }
+                view.callAsyncJavaScript("window.preview(text,urls,files,id,request)",arguments:["text":text,"urls":urls,"files":files,"id":id.uuidString,"request":request],in:nil,in:.page,completionHandler:nil)
+            } catch {
+                if token == previewGeneration { previewFailed(error.localizedDescription, id: id, request: request) }
+            }
         }
+    }
+    private func previewFailed(_ message: String, id: UUID, request: Int) {
+        view.callAsyncJavaScript("window.previewFailed(message,id,request)",arguments:["message":message,"id":id.uuidString,"request":request],
+                                 in:nil,in:.page,completionHandler:nil)
     }
     static let html = #"""
 <!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>mac复制工具 设置与历史</title><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -171,6 +213,10 @@ aside{position:static!important;align-self:start;max-height:none!important;heigh
 
 :root{font-size:13px;background:#f2f5fa;color:#243247}body{padding-bottom:22px}header{padding:22px 28px;background:linear-gradient(120deg,#fff,#f8fbff);border-bottom:1px solid #e0e7f0}h1{font-size:25px;letter-spacing:-.7px}h1 small{font-size:18px;font-weight:500;margin-left:7px;color:#8190a5}.note{font-size:12px;line-height:1.75;color:#7c8b9e}button{padding:7px 12px;border-radius:8px;font-size:12px;font-weight:500;transition:background .15s,border-color .15s,box-shadow .15s}button:hover{border-color:#8da7d1;box-shadow:0 2px 5px #30528c0b}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid #739ee8;outline-offset:2px}button:disabled{opacity:.45;cursor:default}.segmented{background:#e5ebf5;border:1px solid #d6dfed;border-radius:11px;padding:4px;gap:4px}.segmented button{font-size:13px;padding:8px 20px;border-radius:7px;min-width:110px}.segmented button.selected{box-shadow:0 1px 5px #223c6520;color:#244f9c}details>summary{cursor:pointer;font-weight:600}textarea{border:1px solid #d3ddea;border-radius:9px;padding:10px}.bar{padding:19px 28px;gap:10px}.bar input,.bar select{background:#fff;border-radius:10px;font-size:13px}.layout{gap:22px;padding:0 28px 26px;grid-template-columns:minmax(360px,1fr) minmax(250px,.68fr)}.row{border:1px solid #dce4ef;box-shadow:0 2px 6px #203b6605;padding:18px;border-radius:14px;margin-bottom:13px;scroll-margin-top:20px}.row .meta{font-size:11px;line-height:1.6;gap:9px;flex-wrap:wrap}.row .content{font-size:13px;line-height:1.7;margin:13px 0 16px;max-height:96px}.row .actions{gap:7px}.row .actions button:nth-child(3){color:#2456ab;background:#f1f6ff;border-color:#cddcf5}.row .actions button:last-child{color:#826c71}.row.fixed{border:2px solid #6dad82;background:linear-gradient(130deg,#f6fcf7,#e6f5e9)}.row.current{outline:2px solid #84a6da;outline-offset:3px}.row.fixed.current{outline-color:#77a987}.thumb{border-radius:9px;max-width:160px;max-height:108px;margin:13px 0}.layout aside{border:1px solid #e2e9f1;box-shadow:0 3px 12px #26456b05;padding:20px 22px;border-radius:14px}aside h3{font-size:16px;margin-top:0;color:#2c3d55}aside pre{font-size:13px;line-height:1.8}#status:not(:empty){margin:0 28px 15px;padding:10px 14px;border-radius:9px;background:#eaf1fb;color:#45648d}#status:empty{padding:0}@media(max-width:720px){.layout{grid-template-columns:1fr}.layout aside{margin-top:0!important}header{gap:14px;flex-wrap:wrap}.bar{flex-wrap:wrap}}
 .header-status{display:flex;flex-direction:column;align-items:flex-end;gap:5px;flex:none}.permission-state{display:inline-flex;align-items:center;gap:6px;padding:5px 11px;border-radius:999px;font-size:12px;line-height:1.35;font-weight:600;background:#edf1f7;color:#718198;white-space:nowrap}.permission-state:before{content:'';width:6px;height:6px;border-radius:50%;background:currentColor}.permission-state[data-state="authorized"]{color:#28734b;background:#e4f3e9}.permission-state[data-state="unauthorized"]{color:#9b6417;background:#fff0d9}button.permission-state{border:1px solid transparent;padding:6px 13px;transition:background .15s,border-color .15s,box-shadow .15s,transform .12s}button.permission-state:disabled{opacity:1;cursor:default;box-shadow:none}button.permission-state[data-state="authorized"]{border-color:#c6e5d1}button.permission-state[data-state="unauthorized"]{color:#fff;background:#d97706;border-color:#c06604;box-shadow:0 2px 8px #d9770633;cursor:pointer}button.permission-state[data-state="unauthorized"]:hover{background:#bd6504;border-color:#a35603;box-shadow:0 3px 10px #d9770640}button.permission-state[data-state="unauthorized"]:active{transform:translateY(1px)}.product-guide{padding:14px 28px 18px;background:linear-gradient(180deg,#f8fbff,#f2f5fa)}.guide-head{display:flex;align-items:baseline;gap:10px;margin:0 0 11px}.guide-title{font-size:15px;font-weight:700;color:#1e3354;margin:0}.guide-subtitle{font-size:12px;color:#7b8da5}.guide-primary{padding:18px 20px;border:1px solid #c9dcf8;border-radius:14px;background:linear-gradient(135deg,#ffffff 0%,#f2f7ff 100%);box-shadow:0 4px 14px #2151a00d}.guide-primary-head{display:flex;align-items:center;gap:9px;flex-wrap:wrap;margin:0 0 13px}.guide-badge{font-size:11px;font-weight:700;color:#1f56b3;background:#e4eeff;border:1px solid #c9dcff;padding:2px 8px;border-radius:999px}.guide-primary h3{font-size:16px;font-weight:700;color:#193159;margin:0}.guide-flow{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1.2fr);gap:14px;align-items:stretch}.guide-step{display:flex;gap:11px;align-items:flex-start;padding:12px 14px;border-radius:11px;background:#ffffffd9;border:1px solid #dbe6f7}.guide-step-num{flex:none;width:22px;height:22px;border-radius:999px;background:#2962c7;color:#fff;font-size:12px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;margin-top:1px}.guide-step-body strong{display:block;font-size:13px;color:#1f385f;margin-bottom:4px}.guide-step-body p{font-size:12px;color:#516682;line-height:1.7;margin:0}.guide-arrow{align-self:center;font-size:16px;font-weight:700;color:#7da0d6}.guide-keys{display:inline-flex;gap:5px;align-items:center;flex-wrap:wrap;margin:4px 0 6px;padding:4px 9px;border-radius:8px;background:#eaf2ff;border:1px solid #cde0ff;font-size:12px;color:#1d4a96;font-weight:600}.guide-keys code{font:12px ui-monospace,monospace;font-weight:700;letter-spacing:.3px}.guide-secondary{display:flex;flex-wrap:wrap;gap:8px 18px;margin-top:11px;padding:10px 14px;border-radius:10px;background:#ffffff8c;border:1px solid #e4ebf4;font-size:11.5px;color:#73849b;line-height:1.65}.guide-secondary-item strong{color:#596d88;font-weight:600;margin-right:4px}kbd{font:inherit;font-size:.94em;white-space:nowrap;color:#39557a;background:#eef3fa;border:1px solid #d7e2f0;border-radius:4px;padding:1px 5px}.advanced-group{margin:15px 0 20px;padding-bottom:8px;border-bottom:1px solid #e3eaf2}.advanced-group h3{font-size:13px;color:#4c6688;margin:12px 0 2px}.setting-row{display:flex;align-items:center;justify-content:space-between;gap:22px;padding:14px 0;border-bottom:1px solid #edf1f6}.setting-row strong{font-size:13px;font-weight:600}.setting-row .note{margin:5px 0 0}.setting-row .switch,.setting-row>.segmented,.setting-row>button,.setting-controls{flex:none}.setting-controls{display:inline-flex;align-items:center;gap:10px;flex-wrap:wrap}.app-exclusions{padding:12px 0}.setting-row:last-child{border-bottom:0}@media(max-width:850px){.guide-flow{grid-template-columns:1fr}.guide-arrow{display:none}.setting-row{align-items:flex-start;flex-wrap:wrap;gap:10px}.header-status .note{font-size:11px}}
+.date-bar{display:flex;align-items:center;flex-wrap:wrap;gap:8px 16px;padding:0 28px 16px}.date-bar input{width:auto;min-width:0;padding:6px 8px;background:white;color:inherit}.date-bar label{display:inline-flex;align-items:center;gap:7px}footer{justify-content:flex-start;flex-wrap:wrap;gap:8px}footer form{display:inline-flex;align-items:center;gap:6px}#jumpPage{width:68px;min-width:0;padding:6px 7px}.row .content{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;max-height:none}
+.date-field{display:inline-grid;position:relative;min-width:108px}.date-field input{width:100%}.date-placeholder{position:absolute;inset:0;display:none;align-items:center;padding:6px 8px;border:1px solid #d4deeb;border-radius:10px;background:white;color:#5f708b;pointer-events:none}
+.date-field.empty:not(:focus-within) input{opacity:0}.date-field.empty:not(:focus-within) .date-placeholder{display:flex}
+#historyFilters{scroll-margin-top:10px}
 </style>
 <header><div><h1>mac复制工具 <small>剪贴板历史</small></h1><div id="auth" class="note">正在检查输入权限…</div></div><div class="header-status"><button type="button" id="permissionState" class="permission-state" data-state="checking" aria-live="polite" onclick="if(this.dataset.state==='unauthorized')send('permissions')" disabled>检测中</button><span id="permissionHint" class="note">输入授权状态</span></div></header>
 <section class="product-guide" aria-label="快速入门">
@@ -184,7 +230,7 @@ aside{position:static!important;align-self:start;max-height:none!important;heigh
 </div>
 </div>
 <div class="guide-secondary" aria-label="其他辅助功能">
-<span class="guide-secondary-item"><strong>浮窗速览</strong><kbd>Control+Shift+C</kbd> 开关 12 槽浮窗，点击定位并预览</span>
+<span class="guide-secondary-item"><strong>浮窗速览</strong><kbd>Control+Shift+C</kbd> 开关 12 槽浮窗，点击粘贴，浮窗保持打开</span>
 <span class="guide-secondary-item"><strong>固定与置顶</strong>前 12 条可固定不滚动；相同内容自动合并置前；点“移到第1条”同时更新 Command+V</span>
 <span class="guide-secondary-item"><strong>延续粘贴</strong>快捷粘贴或点“复制”后，可继续用 <kbd>Command+V</kbd> 粘贴；<span id="guideSchemeHint">默认 Command，可在高级设置切换 Option</span></span>
 </div>
@@ -226,18 +272,119 @@ aside{position:static!important;align-self:start;max-height:none!important;heigh
 <p id="diagnostic" class="note"></p>
 <button onclick="send('quit')">退出 mac复制工具</button>
 </details>
-<div class="bar"><input id="query" placeholder="搜索摘要、文件名或格式标识（文本前4096字节）"><select id="kind"><option value="">全部格式</option><option value="text">纯文本</option><option value="markdown">Markdown</option><option value="rich">富文本 / HTML</option><option value="image">图片</option><option value="file">文件</option><option value="pdf">PDF</option><option value="custom">自定义</option></select><button onclick="page=0;load()">刷新</button></div>
-<div id="status">正在读取本地历史…</div><div class="layout"><main><div id="list"></div><footer><button id="prev">上一页</button><span id="count"></span><button id="next">下一页</button></footer></main><aside><h3>内容预览</h3><div id="previewFiles" class="file-list"></div><div id="pictures"></div><pre id="preview">选择一条记录查看内容。图片与 PDF 可查看缩略图。</pre><p class="note">复制后可到目标应用按 Command+V。图片以图像格式提供，其他文件保存引用。删除仅移除历史索引，数据文件暂保留。</p></aside></div><dialog id="zoom"><button onclick="$('zoom').close()">关闭大图</button><img id="zoomImage" alt="历史图片大图"></dialog>
+<div id="historyFilters">
+<div class="bar"><input id="query" placeholder="搜索摘要、文件名或格式标识（文本前4096字节）"><select id="kind"><option value="">全部格式</option><option value="text">纯文本</option><option value="markdown">Markdown</option><option value="rich">富文本 / HTML</option><option value="image">图片</option><option value="file">文件</option><option value="pdf">PDF</option><option value="custom">自定义</option></select><button onclick="resetPage()">刷新</button></div>
+<div class="date-bar"><label>日期 <span class="date-field"><input id="historyDay" type="date"><span class="date-placeholder" aria-hidden="true">选择日期</span></span></label><button id="previousDay" type="button">前一天</button><button id="nextDay" type="button">后一天</button><button id="clearDates" type="button" aria-pressed="true">全部日期</button></div>
+</div>
+<div id="status">正在读取本地历史…</div><div class="layout"><main><div id="list"></div><footer><button id="prev">上一页</button><span id="count"></span><button id="next">下一页</button><form id="jumpForm"><label for="jumpPage">页码</label><input id="jumpPage" type="number" min="1" step="1" required><button id="jumpButton">跳转</button></form></footer></main><aside><h3>内容预览</h3><div id="previewFiles" class="file-list"></div><div id="pictures"></div><pre id="preview">选择一条记录查看内容。图片与 PDF 可查看缩略图。</pre><p class="note">复制后可到目标应用按 Command+V。图片以图像格式提供，其他文件保存引用。删除仅移除历史索引，数据文件暂保留。</p></aside></div><dialog id="zoom"><button onclick="$('zoom').close()">关闭大图</button><img id="zoomImage" alt="历史图片大图"></dialog>
 <script>
 let selectedHistoryID=null;
-window.focusHistory=(id,scroll=true)=>{selectedHistoryID=id;let chosen=null;for(const card of $('list').children){const active=card.dataset.id===id;card.classList.toggle('current',active);if(active)chosen=card}if(!chosen)return;const aside=document.querySelector('aside');aside.style.marginTop=Math.max(0,chosen.getBoundingClientRect().top-$('list').getBoundingClientRect().top)+'px';if(scroll)chosen.scrollIntoView({behavior:'smooth',block:'start'})};
-window.beginPreview=id=>{window.focusHistory(id,true);$('pictures').replaceChildren();$('previewFiles').replaceChildren();$('preview').textContent='正在加载预览…'};
+const emptyPreview='选择一条记录查看内容。图片与 PDF 可查看缩略图。';
+function clearPreview(){
+  selectedHistoryID=null;
+  $('pictures').replaceChildren();
+  $('previewFiles').replaceChildren();
+  $('preview').textContent=emptyPreview;
+  if($('zoom').open)$('zoom').close();
+  $('zoomImage').removeAttribute('src');
+}
+function alignPreview(){
+  const list=$('list');
+  const selected=list.querySelector('.row.current');
+  const aside=document.querySelector('.layout aside');
+  const offset=selected ? Math.max(0,selected.getBoundingClientRect().top-list.getBoundingClientRect().top) : 0;
+  const margin=offset+'px';
+  if(aside.style.marginTop!==margin)aside.style.marginTop=margin;
+}
+const historyLayoutObserver=new ResizeObserver(alignPreview);
+window.focusHistory=(id,scroll=true)=>{
+  selectedHistoryID=id;
+  let chosen=null;
+  for(const card of $('list').children){
+    const active=card.dataset.id===id;
+    card.classList.toggle('current',active);
+    if(active)chosen=card;
+  }
+  alignPreview();
+  if(scroll && chosen)chosen.scrollIntoView({behavior:'smooth',block:'start'});
+};
+window.beginPreview=(id,request)=>{
+  if(request!==listRequest || !Array.from($('list').children).some(card=>card.dataset.id===id))return;
+  clearPreview();
+  window.focusHistory(id,true);
+  $('preview').textContent='正在加载预览…';
+};
+window.previewFailed=(message,id,request)=>{
+  if(request===listRequest && id===selectedHistoryID)$('preview').textContent=message;
+};
 let pendingHistoryLimit=null;
 function setLimit(value){if(value==='0'){pendingHistoryLimit=null;$('limitConfirmation').hidden=true;send('historyLimit:0');return;}pendingHistoryLimit=value;$('pendingLimit').textContent=value;$('limitConfirmation').hidden=false}
 function confirmLimit(){if(pendingHistoryLimit===null)return;const value=pendingHistoryLimit;pendingHistoryLimit=null;$('limitConfirmation').hidden=true;send('historyLimit:'+value)}
 function cancelLimit(){pendingHistoryLimit=null;$('limitConfirmation').hidden=true;$('historyLimit').value=$('historyLimit').dataset.accepted||'0'}
-let page=0,timer;const $=id=>document.getElementById(id);function send(action,id){window.webkit.messageHandlers.history.postMessage({action,id})}function load(){window.webkit.messageHandlers.history.postMessage({action:'list',query:$('query').value,kind:$('kind').value,offset:page})}
-$('query').oninput=()=>{clearTimeout(timer);timer=setTimeout(()=>{page=0;load()},250)};$('kind').onchange=()=>{page=0;load()};$('prev').onclick=()=>{page=Math.max(0,page-50);load()};$('next').onclick=()=>{page+=50;load()};
+let page=0, pages=0, timer, listRequest=0;
+const pageSize=20, $=id=>document.getElementById(id);
+function send(action,id){window.webkit.messageHandlers.history.postMessage({action,id})}
+function localDateValue(date){
+  const pad=n=>String(n).padStart(2,'0');
+  return String(date.getFullYear()).padStart(4,'0')+'-'+pad(date.getMonth()+1)+'-'+pad(date.getDate());
+}
+function updateDayControls(){
+  const input=$('historyDay');
+  input.max=localDateValue(new Date());
+  const allDates=!input.value;
+  input.parentElement.classList.toggle('empty',allDates);
+  $('nextDay').disabled=allDates || input.value>=input.max;
+  $('clearDates').setAttribute('aria-pressed',String(allDates));
+  $('clearDates').classList.toggle('selected',allDates);
+}
+function setPagination(current,total){
+  page=current;
+  pages=total;
+  $('prev').disabled=page===0;
+  $('next').disabled=page+1>=pages;
+  $('jumpPage').max=pages;
+  $('jumpPage').value=pages?String(page+1):'';
+  $('jumpPage').disabled=$('jumpButton').disabled=pages===0;
+}
+function load(targetPage){
+  clearTimeout(timer);
+  updateDayControls();
+  const input=$('historyDay');
+  if(input.value && !input.reportValidity())return;
+  const filters=$('historyFilters');
+  if(filters.getBoundingClientRect().top<0)filters.scrollIntoView({block:'start'});
+  historyLayoutObserver.disconnect();
+  $('list').replaceChildren();
+  clearPreview();
+  alignPreview();
+  setPagination(0,0);
+  $('count').textContent='';
+  $('status').textContent='正在读取历史…';
+  const message={action:'list',request:++listRequest,query:$('query').value,kind:$('kind').value,offset:targetPage*pageSize};
+  if(input.value)message.day=new Date(input.value+'T00:00:00').getTime()/1000;
+  window.webkit.messageHandlers.history.postMessage(message);
+}
+function resetPage(){load(0)}
+function shiftDay(delta){
+  const input=$('historyDay');
+  const selected=input.value?new Date(input.value+'T00:00:00'):new Date();
+  selected.setDate(selected.getDate()+delta);
+  const day=localDateValue(selected);
+  if(day>localDateValue(new Date()))return;
+  input.value=day;
+  resetPage();
+}
+$('query').oninput=()=>{clearTimeout(timer);timer=setTimeout(resetPage,250)};
+for(const id of ['kind','historyDay'])$(id).onchange=resetPage;
+$('previousDay').onclick=()=>shiftDay(-1);
+$('nextDay').onclick=()=>shiftDay(1);
+$('clearDates').onclick=()=>{$('historyDay').blur();$('historyDay').value='';resetPage()};
+window.addEventListener('focus',updateDayControls);
+updateDayControls();
+$('prev').onclick=()=>{if(page>0)load(page-1)};
+$('next').onclick=()=>{if(page+1<pages)load(page+1)};
+$('jumpForm').onsubmit=event=>{event.preventDefault();const number=$('jumpPage').valueAsNumber;if(Number.isInteger(number)&&number>=1&&number<=pages)load(number-1)};
+
 const names={markdown:'Markdown',text:'文本',rich:'富文本',image:'图片',file:'文件',pdf:'PDF',custom:'自定义'};
 window.permissionState = data => {
   const ax=data.accessibilityTrusted===true, post=data.postEventAllowed===true, ready=ax&&post;
@@ -251,8 +398,8 @@ window.permissionState = data => {
   settingsBadge.dataset.state=ready?'authorized':'unauthorized';
   settingsBadge.textContent=ready?'已授权':'未授权';
   settingsBadge.title=details;
-  $('permissionDetails').textContent=details+'。返回应用或打开设置时会重新检测。';
-  $('permissionHint').textContent=ready?'跨应用输入已授权':'点击上方按钮前往系统设置授权';
+  $('permissionDetails').textContent=details+'。开启授权后，请退出 mac复制工具并重新打开。';
+  $('permissionHint').textContent=ready?'跨应用输入已授权':'点击前往系统设置。授权后请退出并重新打开工具';
   $('permissionSettings').textContent=ready?'权限设置':'去授权';
   $('auth').textContent=ready?'输入权限已就绪':'尚未完成输入授权，快捷粘贴暂不可用；历史查看与复制仍可使用。';
 };
@@ -285,7 +432,19 @@ window.keySettings = data => {
   for (const wait of [150, 300, 500]) $('wait' + wait).classList.toggle('selected', data.clipboardWait === wait);
   $('diagnostic').textContent = data.diagnostic;
 };
-window.render=data=>{if(data.focusID){$('query').value='';$('kind').value='';page=data.offset;selectedHistoryID=data.focusID}const list=$('list');list.replaceChildren();$('status').textContent='';const mb=(data.bytes/1048576).toFixed(1);$('count').textContent=`共 ${data.total} 条 · 当前 ${data.offset+1} 起 · ${mb} MB`;$('storageSummary').textContent=`本地存储占用：共 ${data.total} 条历史，合计 ${mb} MB`;$('prev').disabled=page===0;$('next').disabled=data.rows.length<50;
+window.listFailed=(message,request)=>{
+  if(request===listRequest)$('status').textContent=message;
+};
+window.render=data=>{
+if(data.request!==listRequest)return;
+if(data.focusID){$('query').value='';$('kind').value='';$('historyDay').value='';updateDayControls()}
+if(!data.rows.some(row=>row.id===selectedHistoryID))clearPreview();
+setPagination(data.offset/pageSize,Math.ceil(data.matches/pageSize));
+const list=$('list');historyLayoutObserver.disconnect();list.replaceChildren();$('status').textContent='';
+const mb=(data.bytes/1048576).toFixed(1);
+$('count').textContent=pages?`共 ${data.matches} 条 · 第 ${page+1} / ${pages} 页`:'共 0 条';
+$('storageSummary').textContent=`本地存储占用：共 ${data.total} 条历史，合计 ${mb} MB`;
+
 if(!data.rows.length){const p=document.createElement('p');p.textContent='暂无匹配记录。复制内容后刷新，或调整搜索条件。';list.append(p)}
 for (const row of data.rows) {
   const card = document.createElement('section');
@@ -330,10 +489,25 @@ for (const row of data.rows) {
   card.append(meta, thumbnail, imageState, files, content, actions);
   if (row.kind === 'file' && (row.files || []).length) content.hidden = true;
   list.append(card);
-}if(data.focusID)window.focusHistory(data.focusID,true)};
+  historyLayoutObserver.observe(card);
+}
+if(data.focusID)window.focusHistory(data.focusID,true);else alignPreview();
+};
 window.setThumbnail=(id,url)=>{const card=Array.from($('list').children).find(x=>x.dataset.id===id);if(!card)return;const image=card.querySelector('.thumb');image.hidden=!url;if(url)image.src=url;card.querySelector('.image-state').textContent=url?'':card.querySelector('.content').textContent==='图片'?'图片预览不可用，仍可尝试复制原内容。':''};
 function fileList(files){const list=document.createElement('div');list.className='file-list';for(const file of files){const entry=document.createElement('div');entry.className='file-entry';const icon=document.createElement('img');icon.className='file-icon';icon.alt=file.typeLabel+' 文件类型图标';if(file.icon)icon.src=file.icon;else icon.hidden=true;const label=document.createElement('div');label.className='file-name';label.textContent=file.name+' · '+file.typeLabel;entry.append(icon,label);list.append(entry)}return list}
-window.preview=(text,urls,files=[],id='')=>{$('previewFiles').replaceChildren(fileList(files));$('preview').textContent=files.length?'文件引用，复制后可在支持文件的目标应用中粘贴。':text;if(id)window.focusHistory(id,false);const pictures=$('pictures');pictures.replaceChildren();for(const url of urls){const img=document.createElement('img');img.src=url;img.alt='历史图片预览，点击放大';img.className='preview-image';img.onclick=()=>{$('zoomImage').src=url;$('zoom').showModal()};pictures.append(img)}};
+window.preview=(text,urls,files,id,request)=>{
+  if(request!==listRequest || id!==selectedHistoryID)return;
+  $('previewFiles').replaceChildren(fileList(files));
+  $('preview').textContent=files.length?'文件引用，复制后可在支持文件的目标应用中粘贴。':text;
+  const pictures=$('pictures');
+  pictures.replaceChildren();
+  for(const url of urls){
+    const img=document.createElement('img');
+    img.src=url;img.alt='历史图片预览，点击放大';img.className='preview-image';
+    img.onclick=()=>{$('zoomImage').src=url;$('zoom').showModal()};
+    pictures.append(img);
+  }
+};
 
 </script></html>
 """#

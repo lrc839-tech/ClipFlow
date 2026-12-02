@@ -7,9 +7,9 @@ public enum FloatingPanelLayout {
         let weights: [CGFloat] = (0..<12).map { index in
             guard let focus else { return 1 }
             switch abs(index - focus) {
-            case 0: return 4.8
-            case 1: return 1.45
-            default: return 0.85
+            case 0: return 1.65
+            case 1: return 1.12
+            default: return 1
             }
         }
         let total = weights.reduce(0,+)
