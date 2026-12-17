@@ -15,7 +15,7 @@ let package = Package(
         .target(name: "ClipFlowCore", dependencies: ["CSQLite"]),
         .executableTarget(name: "ClipFlowProbe", dependencies: ["ClipFlowCore"]),
         .executableTarget(name: "ClipFlowTarget"),
-        .executableTarget(name: "ClipFlowApp", dependencies: ["ClipFlowCore"]),
+        .executableTarget(name: "ClipFlowApp", dependencies: ["ClipFlowCore"], resources: [.copy("HistoryUI")]),
         .testTarget(name: "ClipFlowCoreTests", dependencies: ["ClipFlowCore"])
     ],
     swiftLanguageModes: [.v5]

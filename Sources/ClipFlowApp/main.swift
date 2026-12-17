@@ -48,6 +48,7 @@ final class ClipFlowDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private var window: NSWindow!
     private var browser: HistoryBrowser!
+    private var theme = ClipTheme.load()
     private var browserIDs: [UUID?] = []
     private var monitor: ClipboardMonitor!
     private var ready = false
@@ -96,7 +97,7 @@ final class ClipFlowDelegate: NSObject, NSApplicationDelegate {
         statusItem.button?.title = "复制"
         statusItem.button?.target = self
         statusItem.button?.action = #selector(showWindow)
-        statusItem.button?.toolTip = "打开 mac复制工具设置"
+        statusItem.button?.toolTip = "打开「Mac 复制工具」设置"
         // Legacy closure unused: revision callbacks distinguish delayed updates
         // from independent copies without blocking paste on durable disk commits.
         monitor = ClipboardMonitor(onCapture: { _, _ in }, onDiagnostic: { [weak self] message in self?.diagnostic(message) })
@@ -116,6 +117,11 @@ final class ClipFlowDelegate: NSObject, NSApplicationDelegate {
         monitor.paused = UserDefaults.standard.bool(forKey: "monitorPaused")
         floatingHotkey.onToggle = { [weak self] in self?.toggleFloating() }
         floatingHotkey.register()
+        floating.loadImagePreview = { [weak self] id in
+            guard let self, let store = self.store,
+                  let preview = try? await self.imagePreviews.images(id: id, store: store, size: 2400).first else { return nil }
+            return NSImage(data: preview.png)
+        }
         floating.onSelect = { [weak self] id, slot in
             guard let self, let record = self.slotRecords[slot - 1], record.id == id else { return }
             self.enqueuePaste(slot, clickedRecord: record)
@@ -467,8 +473,8 @@ final class ClipFlowDelegate: NSObject, NSApplicationDelegate {
         let main = NSMenu()
         let root = NSMenuItem()
         let applicationMenu = NSMenu()
-        let hide = NSMenuItem(title: "隐藏 mac复制工具", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
-        let quit = NSMenuItem(title: "退出 mac复制工具", action: #selector(quit), keyEquivalent: "q")
+        let hide = NSMenuItem(title: "隐藏 Mac 复制工具", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        let quit = NSMenuItem(title: "退出 Mac 复制工具", action: #selector(quit), keyEquivalent: "q")
         quit.target = self
         applicationMenu.addItem(hide)
         applicationMenu.addItem(.separator())
@@ -547,7 +553,14 @@ final class ClipFlowDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func makeWindow() {
-        browser = HistoryBrowser()
+        browser = HistoryBrowser(theme: theme)
+        browser.onThemeChange = { [weak self] theme in
+            guard let self, theme != self.theme else { return }
+            self.theme = theme
+            theme.save()
+            self.applyTheme()
+            self.writeReport()
+        }
         browser.imagePreviews = imagePreviews
         browser.onHotkeyCommand = { [weak self] command,value in self?.configureHotkeys(command,value) }
         browser.onCommand = { [weak self] command,id in
@@ -559,11 +572,19 @@ final class ClipFlowDelegate: NSObject, NSApplicationDelegate {
             }
         }
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1080, height: 760), styleMask: [.titled,.closable,.miniaturizable,.resizable], backing: .buffered, defer: false)
-        window.title = "mac复制工具 — 设置"
+        window.title = "Mac 复制工具 — 设置"
         window.isReleasedWhenClosed = false
+        window.contentMinSize = NSSize(width: 660, height: 510)
         window.contentView = browser.view
+        applyTheme()
         window.center(); window.makeKeyAndOrderFront(nil)
     }
+    private func applyTheme() {
+        window.appearance = NSAppearance(named: theme == .dark ? .darkAqua : .aqua)
+        browser.view.underPageBackgroundColor = theme == .dark ? NSColor(white: 0.095, alpha: 1) : .white
+        floating.applyTheme(theme)
+    }
+
     @objc private func toggleFloating() { floating.toggle(); writeReport() }
 
     @objc private func showWindow() { floating.hide(); window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true); refreshHotKeys() }
@@ -674,7 +695,7 @@ final class ClipFlowDelegate: NSObject, NSApplicationDelegate {
 
     private func writeReport() {
         let logs = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/ClipFlow")
-        var report: [String: Any] = ["stage": "v0.9.4-floating-paste", "appVersion": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "",
+        var report: [String: Any] = ["stage": "v0.10.2-themes", "theme": theme.rawValue, "appVersion": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "",
             "launchAtLoginDesired": loginLaunch.desiredEnabled, "launchAtLoginState": loginLaunch.state.rawValue,
             "fixedSlots": Dictionary(uniqueKeysWithValues: fixedSlots.bindings.map { (String($0.key), $0.value.uuidString) }),
             "historyLimit": historyLimit, "richImageMode": richImageMode, "floatingHotkeyStatus": floatingHotkey.statusText, "floatingVisible": floating.isVisible, "floatingHoveredSlot": floating.hoveredSlot ?? 0,

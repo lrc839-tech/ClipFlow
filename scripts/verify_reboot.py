@@ -3,7 +3,7 @@
 
 After the remaining copy/paste trials, run:
   python3 scripts/verify_reboot.py baseline
-Then manually restart macOS, reopen the same ClipFlow.app, and run:
+Then manually restart macOS, reopen the same Mac 复制工具.app, and run:
   python3 scripts/verify_reboot.py verify
 
 The baseline refuses overwrite. --baseline-file permits an isolated dry run;
@@ -37,7 +37,7 @@ import uuid
 PROJECT = Path(__file__).resolve().parents[1]
 DEFAULT_BASELINE = PROJECT / "output/m1/reboot-baseline.json"
 DEFAULT_DATABASE = Path.home() / "Library/Application Support/ClipFlow/history.sqlite3"
-DEFAULT_APP = Path.home() / "Applications/ClipFlow.app"
+DEFAULT_APP = Path.home() / "Applications/Mac 复制工具.app"
 DEFAULT_DIAGNOSTICS = Path.home() / "Library/Logs/ClipFlow/diagnostics.json"
 HASH_PATTERN = re.compile(r"[0-9a-f]{64}\Z")
 MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024

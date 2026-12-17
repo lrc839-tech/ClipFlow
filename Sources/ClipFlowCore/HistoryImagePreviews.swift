@@ -21,7 +21,8 @@ public actor HistoryImagePreviews {
     public func images(id: UUID, store: HistoryStore, size: Int = 256, limit: Int = 1) async throws -> [HistoryImagePreview] {
         let resources = try await store.imagePreviewResources(id: id)
         guard !resources.isEmpty else { return [] }
-        let side = min(1200, max(32, size)), count = min(12, max(1, limit))
+        let count = min(12, max(1, limit))
+        let side = min(count == 1 ? 2400 : 1200, max(32, size))
         let key = resources.map(\.fingerprint).joined(separator: ":") + ":\(side):\(count)"
         if let cached = cache[key] { touch(key); return cached }
         if let task = inFlight[key] { return await task.value }

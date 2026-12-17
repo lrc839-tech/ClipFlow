@@ -27,7 +27,7 @@ public enum LoginLaunchState: String { case notRegistered, enabled, requiresAppr
         if !errorMessage.isEmpty { return errorMessage }
         switch state {
         case .enabled: return "已开启：登录 Mac 后自动启动"
-        case .requiresApproval: return "等待系统批准，请在系统登录项设置中允许 mac复制工具"
+        case .requiresApproval: return "等待系统批准，请在系统登录项设置中允许 Mac 复制工具"
         case .notRegistered: return desiredEnabled ? "尚未成功注册，请重试" : "已关闭"
         case .notFound: return "系统未找到当前安装副本，请从应用程序文件夹启动后重试"
         }

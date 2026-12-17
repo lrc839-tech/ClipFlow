@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="__THEME__">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mac 复制工具 · 剪贴板历史</title>
+<style>/*__STYLE__*/</style>
+</head>
+<body>
+<svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="3" y="8" width="13" height="13" rx="3"/><path d="M8 8V6a3 3 0 0 1 3-3h7a3 3 0 0 1 3 3v7a3 3 0 0 1-3 3h-2"/></symbol>
+  <symbol id="i-theme" viewBox="0 0 24 24"><path d="M12 22a10 10 0 1 1 0-20c6 0 10 4 10 8 0 3-2 5-5 5h-2a2 2 0 0 0-1.6 3.2C15 20.3 14 22 12 22Z"/><g fill="currentColor" stroke="none"><circle cx="6.5" cy="12" r="1.4"/><circle cx="9" cy="7.7" r="1.4"/><circle cx="14" cy="6.9" r="1.4"/><circle cx="17.7" cy="10" r="1.4"/></g></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.25"/><path d="m10 2-.7 2.5-1.6.8-2.5-.9-2 3.3L5 9.6v1.8L2.6 13l1.2 3.7 2.8.1 1.2 1.4-.1 2.7 3.8 1 1.3-2.3 1.8-.4 2.2 1.5 3-2.6-1.1-2.5.7-1.7 2.6-.8V9.4l-2.6-.8-.9-1.5.7-2.5-3.4-2-2 1.7-1.5-.2L12 2Z"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.4" cy="10.4" r="7.4"/><path d="m16 16 5.5 5.5"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M3 10a9 9 0 0 1 16-4l2 3m0-6v6h-6m6 5a9 9 0 0 1-16 4l-2-3m0 6v-6h6"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="m5 9 7 7 7-7"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></symbol>
+  <symbol id="i-next" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M5 5l14 14M5 19 19 5"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6" stroke-width="2.8"/></symbol>
+  <symbol id="i-expand" viewBox="0 0 24 24"><path d="M14 3h7v7M3 14v7h7M21 3 3 21"/></symbol>
+  <symbol id="i-pin" viewBox="0 0 24 24"><path d="m12 2 10 10-3 1-4-1-4 5-1 4-7-7 4-1 5-4-1-4ZM8 16l-6 6"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="M4 3h16M5 13l7-7 7 7m-7-6v15"/></symbol>
+  <symbol id="i-delete" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M5 2h10l4 4v16H5ZM14 2v5h5M8 10h8M8 14h8m-8 4h5"/></symbol>
+  <symbol id="i-rich" viewBox="0 0 24 24"><path d="M2 13 6 3l4 10m-7-3h6m4-4h9m-9 5h9M2 17h20M2 21h14"/></symbol>
+  <symbol id="i-image" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><circle cx="8" cy="9" r="2"/><path d="m4 19 4-5 3 3 5-7 6 7"/></symbol>
+  <symbol id="i-markdown" viewBox="0 0 24 24"><rect x="1" y="5" width="22" height="14" rx="2"/><path d="M5 15V9l3 4 3-4v6m6-6v6m-2-2 2 2 2-2"/></symbol>
+  <symbol id="i-board" viewBox="0 0 24 24"><path d="M8 5H5Q3 5 3 7v13q0 2 2 2h14q2 0 2-2V7q0-2-2-2h-3M4 10h16" stroke-width="2.4"/><rect x="8" y="2" width="8" height="5" rx="2" stroke-width="2.4"/></symbol>
+</svg>
+<header>
+  <div class="brand"><svg id="mark" aria-hidden="true"><use href="#i-board"/></svg><b>Mac 复制工具</b><span>剪贴板历史</span></div>
+  <span id="monitorState" hidden>已暂停</span>
+  <button id="permissionState" class="permission-state" data-state="checking" aria-live="polite" aria-describedby="auth permissionHint" onclick="if(!this.disabled)send('permissions')" disabled>检测中</button>
+  <span id="permissionHint" class="sr"></span><span id="auth" class="sr"></span>
+  <div id="themePicker">
+    <button id="themeButton" aria-haspopup="menu" aria-expanded="false" aria-controls="themeMenu" title="切换皮肤"><svg class="icon"><use href="#i-theme"/></svg><span id="themeName"></span><svg class="icon caret"><use href="#i-down"/></svg></button>
+    <div id="themeMenu" role="menu" aria-label="切换皮肤" hidden><strong>切换皮肤</strong></div>
+  </div>
+  <button id="advancedButton" aria-haspopup="dialog"><svg class="icon"><use href="#i-settings"/></svg>高级设置</button>
+</header>
+<section class="hero" aria-label="快速入门">
+  <img id="banner" alt="" hidden>
+  <div class="guide">
+    <div class="eyebrow">快速入门</div>
+    <h1>连续复制，按键粘贴</h1>
+    <p>⌘C 复制　 ⌘X 剪切　 ·　 最新内容排在最前</p>
+    <div class="shortcuts">
+      <div id="keys" title="先点目标输入框，按对应组合粘贴。快捷粘贴后可继续按 ⌘V"><kbd id="guideModifier" title="Command">⌘</kbd><span>+</span></div>
+      <button id="floatToggle" title="Control + Shift + C，显示或隐藏悬浮窗" onclick="send('floatToggle')"><kbd>⌃ ⇧</kbd><kbd>C</kbd><span>显示或隐藏浮窗</span></button>
+    </div>
+  </div>
+</section>
+<div id="historyFilters">
+  <label class="search"><svg class="icon"><use href="#i-search"/></svg><input id="query" type="search" autocomplete="off" spellcheck="false" maxlength="300" aria-label="搜索历史" placeholder="搜索历史、文件名或格式" title="搜索摘要、文件名或格式标识，文本前 4096 字节"></label>
+  <label class="format"><select id="kind" aria-label="筛选格式"><option value="">全部格式</option><option value="text">纯文本</option><option value="markdown">Markdown</option><option value="rich">富文本 / HTML</option><option value="image">图片</option><option value="file">文件</option><option value="pdf">PDF</option><option value="custom">自定义</option></select><svg class="icon caret"><use href="#i-down"/></svg></label>
+  <div class="day">
+    <button id="previousDay" aria-label="前一天" title="前一天"><svg class="icon"><use href="#i-back"/></svg></button>
+    <label class="date-field"><span id="dateLabel">全部日期</span><input id="historyDay" type="date" aria-label="选择日期"></label>
+    <button id="clearDates" aria-label="全部日期" title="清除日期筛选"><svg class="icon"><use href="#i-close"/></svg></button>
+    <button id="nextDay" aria-label="后一天" title="后一天"><svg class="icon"><use href="#i-next"/></svg></button>
+  </div>
+  <button id="refresh" onclick="resetPage()" aria-label="刷新" title="刷新"><svg class="icon"><use href="#i-refresh"/></svg></button>
+</div>
+<div class="layout">
+  <main>
+    <div class="panelHeading"><h2>复制历史</h2><span id="count"></span></div>
+    <div id="list" aria-label="复制历史"></div>
+    <footer>
+      <button id="prev" aria-label="上一页" title="上一页"><svg class="icon"><use href="#i-back"/></svg></button>
+      <form id="jumpForm"><input id="jumpPage" type="number" aria-label="页码，按回车跳转" title="输入页码按回车跳转" min="1" step="1" required><span id="pageTotal"></span><button id="jumpButton">跳转</button></form>
+      <button id="next" aria-label="下一页" title="下一页"><svg class="icon"><use href="#i-next"/></svg></button>
+    </footer>
+  </main>
+  <aside>
+    <div class="panelHeading"><h2>内容预览</h2><button id="expand" title="放大预览" aria-label="放大预览" disabled><svg class="icon"><use href="#i-expand"/></svg></button></div>
+    <div id="detail">
+      <div id="previewScroll" tabindex="0"><div id="pictures"></div><div id="previewFiles"></div><pre id="preview">选择一条记录查看内容。</pre></div>
+      <div id="caption" hidden><b id="previewName"></b><span id="previewInfo"></span></div>
+    </div>
+    <div id="actions">
+      <button id="copy" class="primary" title="复制到剪贴板，按 ⌘V 粘贴"><svg class="icon"><use href="#i-copy"/></svg>复制</button>
+      <button id="fix"><svg class="icon"><use href="#i-pin"/></svg><span>固定当前快捷键</span></button>
+      <button id="pin" title="移到第 1 条并同步到 ⌘V"><svg class="icon"><use href="#i-up"/></svg>移到第1条</button>
+      <button id="delete" title="删除" aria-label="删除"><svg class="icon"><use href="#i-delete"/></svg></button>
+    </div>
+  </aside>
+</div>
+<div id="status" role="status"></div>
+<dialog id="zoom" aria-label="放大预览"><button class="close" onclick="$('zoom').close()" aria-label="关闭预览"><svg class="icon"><use href="#i-close"/></svg></button><div id="zoomBody"></div></dialog>
+<dialog id="removeDialog" aria-labelledby="removeTitle">
+  <h2 id="removeTitle">删除这条历史记录？</h2>
+  <p>已固定的快捷键会同时解除。原文件不受影响，历史数据文件暂时保留。</p>
+  <form method="dialog"><button autofocus>取消</button><button id="confirmDelete" class="danger">确认删除</button></form>
+</dialog>
+<dialog id="advanced" aria-label="高级设置">
+  <div class="dialogHeading"><h2>高级设置</h2><button class="close" onclick="$('advanced').close()" aria-label="关闭高级设置"><svg class="icon"><use href="#i-close"/></svg></button></div>
+  <div class="settingsBody">
+    <div class="note" id="guideSchemeHint"></div>
+    <div id="settingsStatus" role="status"></div>
+<section class="advanced-group"><h3>常用设置</h3>
+<div class="setting-row"><div><strong>监听复制与剪切</strong><p class="note">开启后自动收录新内容；暂停期间的内容不会补录。</p></div><label class="switch"><input id="monitorSwitch" role="switch" type="checkbox" checked onchange="send('pause')">监听复制</label></div>
+<div class="setting-row"><div><strong>跨应用输入授权</strong> <span id="permissionSettingsState" class="permission-state" data-state="checking" role="status">检测中</span><p id="permissionDetails" class="note">正在检查系统授权状态。</p></div><button id="permissionSettings" onclick="send('permissions')">权限设置</button></div>
+<div class="setting-row"><div><strong>快捷键模式</strong><p id="keyStatus" class="note">正在检查快捷键…</p></div><div class="segmented" role="group" aria-label="快捷键模式"><button id="commandMode" aria-pressed="true" onclick="send('hotkeysCommand')">Command</button><button id="optionMode" aria-pressed="false" onclick="send('hotkeysOption')">Option</button></div></div>
+<p><button onclick="send('floatToggle')">显示／隐藏悬浮窗</button> <span id="floatingStatus" class="note"></span></p>
+<details class="app-exclusions"><summary>按应用排除</summary><p class="note">被排除应用置于前台后，释放全部12键，恢复其原快捷键。应用切换存在通知处理间隔；排除不暂停剪贴板收录。</p><textarea id="exclusions" rows="2" style="width:100%;font:inherit" placeholder="应用 Bundle ID，每行一个，例如 com.microsoft.edgemac"></textarea><button onclick="window.webkit.messageHandlers.history.postMessage({action:'hotkeysExclusions',value:$('exclusions').value})">保存排除列表</button> <button id="excludeLast" onclick="send('hotkeysExcludeLast')">排除上次前台应用</button></details>
+<p class="note">接管开启会占用浏览器切标签、缩放等同组合功能；无法保证抢占系统或其他已注册全局快捷键。空槽仍占用组合，暂停监听不会释放快捷键。</p>
+<div class="setting-row"><div><strong>登录 Mac 时自动启动</strong><p id="launchStatus" class="note"></p><p class="note">默认开启，可随时取消；如未生效可点“系统登录项”重试注册并打开系统设置。</p></div><div class="setting-controls"><button onclick="send('launchManage')">系统登录项</button><label class="switch"><input role="switch" id="launchAtLogin" type="checkbox" checked onchange="send('launchToggle')">开机自启</label></div></div>
+</section>
+
+<section class="advanced-group"><h3>固定快捷键</h3><p class="note">选中一条带快捷键的历史，在预览下方点击“固定当前快捷键”。固定槽不随新复制滚动；其余槽按新旧顺序填充，固定内容不会重复占用滚动槽。</p><div id="fixedSlots"></div>
+</section>
+<section class="advanced-group"><h3>历史与粘贴</h3>
+<label for="historyLimit">最多保存历史条数　</label><select id="historyLimit" aria-label="最多保存历史条数" onchange="setLimit(this.value)"><option value="100">100</option><option value="500">500</option><option value="1000">1000</option><option value="5000">5000</option><option value="0" selected>♾️ 不限</option></select>
+<div id="limitConfirmation" hidden><p>将上限改为 <strong id="pendingLimit"></strong> 条，并移除最旧的未固定历史；清理前先备份索引。</p><button onclick="confirmLimit()">应用上限并清理</button> <button onclick="cancelLimit()">取消</button></div>
+<p class="note">上限包含固定记录，固定记录不清理。降低上限会移除最旧的未固定记录，首次清理前备份索引；旧数据文件保留，不等于磁盘空间上限。</p>
+<div class="setting-row"><div><strong>空剪贴板重贴图片</strong><p class="note">微信截图或从历史选图后，若剪贴板很快被清空，1 分钟内在本机按 ⌘V 可补回图片。需要辅助功能权限。新复制的内容优先。</p></div><label class="switch"><input id="repeatImages" role="switch" type="checkbox" onchange="send('repeatImageToggle')">允许重贴</label></div>
+</section>
+<section class="advanced-group"><h3>钉钉图文粘贴格式</h3><div class="segmented" role="group" aria-label="图文粘贴格式"><button id="richEditable" onclick="send('richEditable')">可编辑图文</button><button id="richImage" onclick="send('richImage')">整图兼容</button></div>
+<p class="note">默认“整图兼容”会把已补全的钉钉图文合成一张图片，文字不可单独编辑。切到“可编辑图文”可保留可编辑文字和独立图片，但需目标软件支持（如备忘录）；原始历史始终保留。</p>
+
+<p>钉钉文档图片</p>
+<p class="note">自动补全已开启，无需手动操作。</p>
+<p class="note">复制或剪切含钉钉图片链接的富文本时，后台访问 HTTPS 钉钉图片地址，将图片保存到本地历史。不会读取浏览器登录信息。完成后提供带实际图片的富文本；只有一张图片且无文字时提供图片。其他来源可保留原记录；链接过期请回钉钉重新复制。图片最多12张、单张8MiB；完整排版和目标软件兼容性需实测。</p>
+</section>
+<section class="advanced-group"><h3>快捷键的纯文本粘贴方式</h3>
+<button id="directMode" onclick="send('direct')">短纯文本快速输入</button>
+<button id="clipboardMode" onclick="send('clipboard')">系统剪贴板粘贴</button>
+<p class="note">选择快速输入，2048 字以内的纯文本会模拟键盘输入，同时更新剪贴板供 ⌘V 使用。如果个别软件收不到文字，请选择“系统剪贴板粘贴”。</p>
+<p>剪贴板消费等待</p>
+<button id="wait150" onclick="send('wait150')">150ms</button>
+<button id="wait300" onclick="send('wait300')">300ms</button>
+<button id="wait500" onclick="send('wait500')">500ms</button>
+<p class="note">仅在走“系统剪贴板粘贴”（图片、文件、富文本或上方选剪贴板粘贴）时生效。发完 ⌘V 后短暂等待再处理下一条。不能设为 0ms，否则连按多条快捷键时目标软件还没读完上一条就被下一条覆盖导致串内容；默认 150ms，慢应用若串内容可调大。</p>
+</section>
+<section class="advanced-group"><h3>存储与诊断</h3>
+<p id="storageSummary" class="note">正在读取本地存储占用…</p>
+<p><button onclick="send('storage')">打开本地历史目录</button>
+<button onclick="send('reload')">重新加载并校验历史</button></p>
+<p id="diagnostic" class="note"></p>
+<button onclick="send('quit')">退出 Mac 复制工具</button>
+</section>
+  </div>
+</dialog>
+<script>/*__SCRIPT__*/</script>
+</body>
+</html>

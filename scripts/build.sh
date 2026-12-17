@@ -10,7 +10,9 @@ if [[ "$stage" == m0 ]]; then
 elif [[ "$stage" == m1 ]]; then
   products=(ClipFlowApp)
   local_apps="${CLIPFLOW_INSTALL_DIR:-$HOME/Applications}"
-  archive="dist/mac复制工具-0.9.11.zip"
+  app_name="Mac 复制工具"
+  version="0.10.2"
+  archive="dist/${app_name}-${version}.zip"
 else
   echo "Usage: $0 [m0|m1]" >&2
   exit 2
@@ -18,8 +20,7 @@ fi
 swift build --scratch-path "$build_cache" -c release
 binary_directory=$(swift build --scratch-path "$build_cache" -c release --show-bin-path)
 for product in $products; do
-  app_name="$product"
-  [[ "$product" == ClipFlowApp ]] && app_name="mac复制工具"
+  [[ "$stage" == m0 ]] && app_name="$product"
   bundle="$build_cache/Bundles/$stage/${app_name}.app"
   mkdir -p "$bundle/Contents/MacOS"
   cp "$binary_directory/$product" "$bundle/Contents/MacOS/$product"
@@ -34,12 +35,28 @@ for product in $products; do
     agent=false
     version="0.0.1"
   else
-    display="mac复制工具"
+    display="$app_name"
     identifier="local.lrc.clipflow"
     agent=false
-    version="0.9.11"
+    mkdir -p "$bundle/Contents/Resources"
+    # SwiftPM uses flat resources with the native engine, Contents/Resources with Swift Build.
+    resources="$binary_directory/ClipFlow_ClipFlowApp.bundle"
+    ui="$resources/Contents/Resources/HistoryUI"
+    [[ -d "$ui" ]] || ui="$resources/HistoryUI"
+    # Copy only the exact public UI files, even when the SwiftPM cache is reused.
+    ui_files=(index.html app.js style.css light.png dark.png)
+    ui_dest="$bundle/Contents/Resources/HistoryUI"
+    mkdir -p "$ui_dest"
+    for resource in "${ui_files[@]}"; do
+      [[ -s "$ui/$resource" ]] || { echo "Missing HistoryUI/$resource" >&2; exit 1; }
+      ditto --norsrc --noextattr "$ui/$resource" "$ui_dest/$resource"
+    done
+    bundled_files=("$ui_dest"/*(DN))
+    if (( ${#bundled_files} != ${#ui_files} )); then
+      echo "Unexpected HistoryUI files. Use a clean CLIPFLOW_BUILD_CACHE." >&2
+      exit 1
+    fi
     if [[ -f "Resources/AppIcon.icns" ]]; then
-      mkdir -p "$bundle/Contents/Resources"
       cp "Resources/AppIcon.icns" "$bundle/Contents/Resources/AppIcon.icns"
     fi
   fi
@@ -77,7 +94,7 @@ PLIST
   codesign --verify --strict "$local_apps/${app_name}.app"
 done
 if [[ "$stage" == m1 ]]; then
-  ditto -c -k --keepParent --norsrc "$local_apps/mac复制工具.app" "$archive"
+  ditto -c -k --keepParent --norsrc "$local_apps/${app_name}.app" "$archive"
 else
   ditto -c -k --keepParent --norsrc "$build_cache/Bundles/$stage" "$archive"
 fi

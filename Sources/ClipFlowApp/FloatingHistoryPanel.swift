@@ -2,8 +2,35 @@ import AppKit
 import Carbon
 import ClipFlowCore
 
+private struct FloatingPalette {
+    let background: NSColor
+    let text: NSColor
+    let accent: NSColor
+    let appearance: NSAppearance.Name
+
+    init(_ theme: ClipTheme) {
+        func rgb(_ value: Int) -> NSColor {
+            NSColor(srgbRed: CGFloat((value >> 16) & 255) / 255,
+                    green: CGFloat((value >> 8) & 255) / 255,
+                    blue: CGFloat(value & 255) / 255, alpha: 1)
+        }
+        appearance = theme == .dark ? .darkAqua : .aqua
+        switch theme {
+        case .light: (background, text, accent) = (rgb(0xFFFFFF), rgb(0x12151B), rgb(0x004FAF))
+        case .dark:  (background, text, accent) = (rgb(0x161719), rgb(0xF5F6F9), rgb(0xB2D5FF))
+        }
+    }
+}
+
 @MainActor final class FloatingHistoryPanel: NSObject, NSWindowDelegate {
     private var panel: NSPanel?
+    private var palette = FloatingPalette(.light)
+    private let tint = NSView()
+    private var previewPanel: NSPanel?
+    private var previewID: UUID?
+    private var previewTask: Task<Void, Never>?
+    private var imageRecordIDs: Set<UUID> = []
+    var loadImagePreview: ((UUID) async -> NSImage?)?
     private var stack: NSStackView?
     private var buttons: [NSButton] = []
     private var heights: [NSLayoutConstraint] = []
@@ -17,8 +44,30 @@ import ClipFlowCore
     var isVisible: Bool { panel?.isVisible ?? false }
     var hoveredSlot: Int? { hovered.map { $0+1 } }
 
+    func applyTheme(_ theme: ClipTheme) {
+        palette = FloatingPalette(theme)
+        updateAppearance()
+    }
+
+    private func updateAppearance() {
+        guard let panel else { return }
+        panel.appearance = NSAppearance(named: palette.appearance)
+        tint.layer?.backgroundColor = palette.background.withAlphaComponent(0.82).cgColor
+        for row in buttons.indices { styleButton(row) }
+    }
+
+    private func styleButton(_ row: Int) {
+        let button = buttons[row]
+        let focused = row == hovered && button.isEnabled
+        button.contentTintColor = focused ? palette.accent : palette.text
+        button.layer?.backgroundColor = focused ? palette.accent.withAlphaComponent(0.12).cgColor : nil
+        button.layer?.borderColor = palette.accent.withAlphaComponent(0.4).cgColor
+        button.layer?.borderWidth = focused ? 1 : 0
+    }
+
     func hide() {
         hoverTimer?.invalidate(); hoverTimer=nil
+        clearImagePreview()
         panel?.orderOut(nil)
     }
 
@@ -67,10 +116,15 @@ import ClipFlowCore
         panel.delegate = self
         panel.setFrameAutosaveName("MacCopyOverlay")
         let material = NSVisualEffectView()
-        material.material = .hudWindow
+        material.material = .underWindowBackground
         material.blendingMode = .behindWindow
         material.state = .active
         panel.contentView = material
+        // Tint only the material behind the rows, never the copied images.
+        tint.wantsLayer = true
+        tint.frame = material.bounds
+        tint.autoresizingMask = [.width, .height]
+        material.addSubview(tint)
         let stack = NSStackView()
         stack.orientation = .vertical
         stack.alignment = .leading
@@ -88,6 +142,8 @@ import ClipFlowCore
             let button = NSButton(title:"",target:self,action:#selector(select(_:)))
             button.tag = index+1
             button.isBordered = false
+            button.wantsLayer = true
+            button.layer?.cornerRadius = 5
             button.alignment = .left
             button.cell?.lineBreakMode = .byTruncatingTail
             button.cell?.usesSingleLineMode = true
@@ -104,6 +160,7 @@ import ClipFlowCore
         self.panel = panel
         self.stack = stack
         refreshButtons()
+        updateAppearance()
         setHovered(nil,animated:false)
     }
 
@@ -118,8 +175,13 @@ import ClipFlowCore
             record.flatMap { thumbnails[$0.id]?.copy() as? NSImage }
         }
         imageRatios = images.map { image in guard let image, image.size.height > 0 else { return 1 }; return image.size.width/image.size.height }
+        imageRecordIDs = Set(records.compactMap { record in
+            guard let record, thumbnails[record.id] != nil || record.snapshot.contentKind == "image" else { return nil }
+            return record.id
+        })
         refreshButtons()
         setHovered(hovered,animated:false)
+        if isVisible { resolveMousePosition() }
     }
 
     private func refreshButtons() {
@@ -144,10 +206,60 @@ import ClipFlowCore
             index = nil
         }
         if index != hovered { setHovered(index) }
+        updateImagePreview(for: index.flatMap { ids[$0] }.flatMap { imageRecordIDs.contains($0) ? $0 : nil })
     }
 
     func windowWillClose(_ notification: Notification) {
         hoverTimer?.invalidate(); hoverTimer=nil
+        clearImagePreview()
+    }
+
+    private func clearImagePreview() {
+        previewTask?.cancel()
+        previewTask = nil
+        previewID = nil
+        previewPanel?.orderOut(nil)
+        (previewPanel?.contentView as? NSImageView)?.image = nil
+    }
+
+    private func updateImagePreview(for id: UUID?) {
+        guard id != previewID else { return }
+        clearImagePreview()
+        guard let id, let loadImagePreview else { return }
+        previewID = id
+        previewTask = Task { [weak self] in
+            guard let image = await loadImagePreview(id), !Task.isCancelled,
+                  let self, self.isVisible, self.previewID == id else { return }
+            self.showImagePreview(image)
+        }
+    }
+
+    private func showImagePreview(_ image: NSImage) {
+        guard let panel, let screen = panel.screen, image.size.width > 0, image.size.height > 0 else { return }
+        let visible = screen.visibleFrame.insetBy(dx: 8, dy: 8)
+        let gap: CGFloat = 10
+        let right = visible.maxX - panel.frame.maxX - gap
+        let left = panel.frame.minX - visible.minX - gap
+        let useRight = right >= 360 || right >= left
+        let sideWidth = useRight ? right : left
+        guard sideWidth > 0 else { return }
+        let scale = min(sideWidth / image.size.width, visible.height / image.size.height)
+        let size = NSSize(width: image.size.width * scale, height: image.size.height * scale)
+        let x = useRight ? panel.frame.maxX + gap : panel.frame.minX - gap - size.width
+        let y = min(max(panel.frame.midY - size.height / 2, visible.minY), visible.maxY - size.height)
+        let preview = previewPanel ?? NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+                                               backing: .buffered, defer: false)
+        preview.level = .floating
+        preview.ignoresMouseEvents = true
+        preview.hidesOnDeactivate = false
+        preview.collectionBehavior = panel.collectionBehavior
+        let view = (preview.contentView as? NSImageView) ?? NSImageView()
+        view.imageScaling = .scaleProportionallyUpOrDown
+        view.image = image
+        preview.contentView = view
+        preview.setFrame(NSRect(origin: NSPoint(x: x, y: y), size: size), display: true)
+        previewPanel = preview
+        preview.orderFrontRegardless()
     }
 
     private func setHovered(_ index: Int?, animated: Bool = true) {
@@ -163,6 +275,7 @@ import ClipFlowCore
                 heights[row].constant = sizes[row]
                 let distance = index.map { abs(row-$0) }
                 let focused = distance == 0
+                styleButton(row)
                 buttons[row].font = .systemFont(ofSize:focused ? 14 : 11,
                     weight:focused ? .medium : .regular)
                 let imageSize: CGFloat = focused ? max(1,min(26,sizes[row]-6)) : 14
