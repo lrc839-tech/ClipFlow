@@ -39,14 +39,14 @@ def main():
     if info.get('CFBundleIdentifier') != 'local.lrc.clipflow':
         parser.error('unexpected bundle identifier')
     version = info['CFBundleShortVersionString']
-    if version not in ('0.8.4', '0.9.0', '0.9.1', '0.9.2', '0.9.3', '0.9.11', '0.10.0', '0.10.1', '0.10.2'):
+    if version not in ('0.8.4', '0.9.0', '0.9.1', '0.9.2', '0.9.3', '0.9.11', '0.10.0', '0.10.1', '0.10.2', '0.10.5'):
         parser.error('update the installation guide and release version before packaging')
     if args.public_release:
-        if version != '0.10.2' or app.name != 'Mac 复制工具.app':
-            parser.error('the public guide requires Mac 复制工具 0.10.2')
+        if version != '0.10.5' or app.name != 'Mac 复制工具.app':
+            parser.error('the public guide requires Mac 复制工具 0.10.5')
         expected = {'Contents/Info.plist', 'Contents/_CodeSignature/CodeResources',
                     'Contents/MacOS/ClipFlowApp', 'Contents/Resources/AppIcon.icns'}
-        for filename in ('index.html', 'style.css', 'app.js', 'light.png', 'dark.png'):
+        for filename in ('index.html', 'style.css', 'app.js', 'light.png', 'dark.png', 'gold.png'):
             source = ROOT / 'Sources/ClipFlowApp/HistoryUI' / filename
             relative = 'Contents/Resources/HistoryUI/' + filename
             expected.add(relative)

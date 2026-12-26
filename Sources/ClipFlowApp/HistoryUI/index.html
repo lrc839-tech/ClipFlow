@@ -28,9 +28,10 @@
   <symbol id="i-image" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><circle cx="8" cy="9" r="2"/><path d="m4 19 4-5 3 3 5-7 6 7"/></symbol>
   <symbol id="i-markdown" viewBox="0 0 24 24"><rect x="1" y="5" width="22" height="14" rx="2"/><path d="M5 15V9l3 4 3-4v6m6-6v6m-2-2 2 2 2-2"/></symbol>
   <symbol id="i-board" viewBox="0 0 24 24"><path d="M8 5H5Q3 5 3 7v13q0 2 2 2h14q2 0 2-2V7q0-2-2-2h-3M4 10h16" stroke-width="2.4"/><rect x="8" y="2" width="8" height="5" rx="2" stroke-width="2.4"/></symbol>
+  <symbol id="i-paper" viewBox="0 0 32 32"><path fill="#d5ac80" d="M2 18 30 1v19L2 31Z"/><path fill="#90613c" d="m2 18 18-3L2 31Z"/><path fill="#f7dabb" d="m2 31 18-16 10 5Z"/><path fill="#b17d4f" d="m20 15 10-14v19Z"/></symbol>
 </svg>
 <header>
-  <div class="brand"><svg id="mark" aria-hidden="true"><use href="#i-board"/></svg><b>Mac 复制工具</b><span>剪贴板历史</span></div>
+  <div class="brand"><svg id="mark" aria-hidden="true"><use href="#i-paper"/></svg><b>Mac 复制工具</b><span>剪贴板历史</span></div>
   <span id="monitorState" hidden>已暂停</span>
   <button id="permissionState" class="permission-state" data-state="checking" aria-live="polite" aria-describedby="auth permissionHint" onclick="if(!this.disabled)send('permissions')" disabled>检测中</button>
   <span id="permissionHint" class="sr"></span><span id="auth" class="sr"></span>
@@ -109,6 +110,11 @@
 <div class="setting-row"><div><strong>登录 Mac 时自动启动</strong><p id="launchStatus" class="note"></p><p class="note">默认开启，可随时取消；如未生效可点“系统登录项”重试注册并打开系统设置。</p></div><div class="setting-controls"><button onclick="send('launchManage')">系统登录项</button><label class="switch"><input role="switch" id="launchAtLogin" type="checkbox" checked onchange="send('launchToggle')">开机自启</label></div></div>
 </section>
 
+<section class="advanced-group"><h3>截图快捷键</h3>
+<div class="capture-keys"><select id="captureMods" aria-label="截图修饰键"></select><span>＋</span><select id="captureLetter" aria-label="截图字母"></select>
+<button id="saveCapture">保存快捷键</button><button id="resetCapture">恢复 Option + A</button></div>
+<p class="note" id="captureStatus" role="status"></p>
+<p class="note">首次使用需允许屏幕录制。悬停自动框选，空格切换窗口，拖动自选。选好后可画红框、写字或提取原图文字。回车复制图片，Esc 取消。</p></section>
 <section class="advanced-group"><h3>固定快捷键</h3><p class="note">选中一条带快捷键的历史，在预览下方点击“固定当前快捷键”。固定槽不随新复制滚动；其余槽按新旧顺序填充，固定内容不会重复占用滚动槽。</p><div id="fixedSlots"></div>
 </section>
 <section class="advanced-group"><h3>历史与粘贴</h3>

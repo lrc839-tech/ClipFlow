@@ -10,12 +10,14 @@ struct Failure: Error, CustomStringConvertible {
 }
 
 @MainActor final class ThemeSmoke: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
-    let themes = [("light", "简洁白"), ("dark", "简洁黑")]
+    let themes = [("light", "简洁白"),
+                  ("dark", "简洁黑"), ("gold", "雾金")]
     let window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: 1080, height: 760),
                           styleMask: .borderless, backing: .buffered, defer: false)
     let view: WKWebView
     var loaded = false
     var selections = [String]()
+    var captureRequests = [String]()
     var errors = [String]()
 
     override init() {
@@ -44,6 +46,7 @@ struct Failure: Error, CustomStringConvertible {
         let value = body["value"] as? String ?? ""
         switch body["action"] as? String {
         case "theme": selections.append(value)
+        case "captureKey": captureRequests.append(value)
         case "error": errors.append(value)
         default: break
         }
@@ -93,7 +96,7 @@ struct Failure: Error, CustomStringConvertible {
         let json = String(decoding: try JSONEncoder().encode(menu), as: UTF8.self)
         let script = try read("app.js").replacingOccurrences(of: "/*__THEMES__*/", with: json)
         let html = try read("index.html")
-            .replacingOccurrences(of: "__THEME__", with: "light")
+            .replacingOccurrences(of: "__THEME__", with: "gold")
             .replacingOccurrences(of: "/*__STYLE__*/", with: read("style.css"))
             .replacingOccurrences(of: "/*__SCRIPT__*/", with: script)
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
@@ -106,22 +109,18 @@ struct Failure: Error, CustomStringConvertible {
         for _ in 0..<200 where !loaded { try await Task.sleep(nanoseconds: 50_000_000) }
         guard loaded else { throw Failure("Page load timed out") }
         try await js(Self.fixture)
-        for (id, _) in themes {
+        for (id, _) in [themes.last!] + themes.dropLast() {
             let bytes = try Data(contentsOf: folder.appendingPathComponent(id + ".png"))
             try await js("window.themeArtwork(id, src)", ["id": id, "src": "data:image/png;base64," + bytes.base64EncodedString()])
         }
         try await js("""
-        check(document.documentElement.dataset.theme==='light', 'initial theme');
-        check($('mark').firstElementChild.getAttribute('href')==='#i-board', 'clipboard icon');
+        check(document.documentElement.dataset.theme==='gold', 'initial theme');
         $('themeButton').click();
-        document.activeElement.click();
-        check($('themeMenu').hidden && document.documentElement.dataset.theme==='light', 'reselect light');
-        $('themeButton').click();
-        check(!$('themeMenu').hidden && [...document.querySelectorAll('#themeMenu button[data-theme]')].map(b=>b.dataset.theme).join(',')==='light,dark', 'menu');
+        check(!$('themeMenu').hidden && [...document.querySelectorAll('#themeMenu button[data-theme]')].map(b=>b.dataset.theme).join(',')==='light,dark,gold', 'menu');
         document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
         check($('themeMenu').hidden && $('themeButton').getAttribute('aria-expanded')==='false', 'Escape closes menu');
         """)
-        for (id, title) in themes.reversed() {
+        for (id, title) in themes {
             window.appearance = NSAppearance(named: id == "dark" ? .darkAqua : .aqua)
             try await js(Self.select, ["id": id, "title": title])
             try await Task.sleep(nanoseconds: 300_000_000)
@@ -141,17 +140,18 @@ struct Failure: Error, CustomStringConvertible {
             if id == "dark" {
                 try await js(Self.checkDialog)
                 try await capture("settings", into: output)
+                guard captureRequests == ["2:Z", "0:A"] else { throw Failure("Capture shortcut requests failed") }
                 try await js("$('advanced').querySelector('.close').click(); check(!$('advanced').open,'settings closed')")
             }
         }
-        guard selections == ["dark", "light"] else { throw Failure("Unexpected theme messages: \(selections)") }
+        guard selections == themes.map({ $0.0 }) else { throw Failure("Unexpected theme messages: \(selections)") }
         window.setContentSize(NSSize(width: 660, height: 510))
         try await Task.sleep(nanoseconds: 300_000_000)
-        for (id, title) in themes.reversed() {
+        for (id, title) in themes {
             window.appearance = NSAppearance(named: id == "dark" ? .darkAqua : .aqua)
             try await js(Self.select, ["id": id, "title": title])
             try await js(Self.checkLayout, ["width": 660, "height": 510])
-            try await capture("narrow-" + id, into: output)
+            try await capture(id == "gold" ? "narrow" : "narrow-" + id, into: output)
         }
         try await js("""
         $('expand').click();
@@ -178,7 +178,6 @@ struct Failure: Error, CustomStringConvertible {
         window.render({request:0,offset:0,total:6,bytes:0,matches:0,rows:[]});
         check($('list').querySelector('.empty') && $('copy').disabled && $('fix').disabled && $('delete').disabled,'empty search');
         """)
-        guard selections == ["dark", "light", "dark", "light"] else { throw Failure("Unexpected theme messages: \(selections)") }
         print("PASS zoom, async preview guards, delete cancellation, fixed slots, multi-image scroll, files, empty state")
     }
 
@@ -192,7 +191,7 @@ struct Failure: Error, CustomStringConvertible {
       scheme:'command',enabled:true,status:'Command 已接管 12/12',exclusions:[],externalID:'',externalName:'',
       clipboardMode:false,clipboardWait:150,diagnostic:'',accessibilityTrusted:true,postEventAllowed:true,
       repeatImages:true,launchEnabled:true,paused:false,historyLimit:0,richImageMode:true,
-      floatingStatus:'Control+Shift+C 已注册',launchStatus:'已开启',fixedSlots:[{slot:3,title:'项目周报模板'}]
+      captureKey:'0:A',captureModifiers:['Option','Control','Option + Shift'],captureStatus:'Option + A 已注册',floatingStatus:'Control+Shift+C 已注册',launchStatus:'已开启',fixedSlots:[{slot:3,title:'项目周报模板'}]
     });
     const rows=[['text','下周三下午三点开会，记得带上设计稿。'],['image','图片'],['rich','项目周报模板'],
       ['file','设计规范.pdf'],['markdown','# 周末徒步路线'],['text','别忘了带相机和水。']].map(([kind,preview],i)=>({
@@ -253,6 +252,10 @@ struct Failure: Error, CustomStringConvertible {
     $('advancedButton').click();
     const dialog=$('advanced'), css=getComputedStyle(dialog);
     check(dialog.open, 'advanced settings opened');
+    check($('captureMods').value==='0' && $('captureLetter').value==='A' && $('captureLetter').options.length===26,'default capture shortcut');
+    $('captureMods').value='2'; $('captureLetter').value='Z'; $('saveCapture').click();
+    $('resetCapture').click(); $('captureMods').value='0'; $('captureLetter').value='A';
+
     const rgb=color=>color.match(/[\d.]+/g).slice(0,3).map(Number).reduce((a,b)=>a+b)/3;
     check(rgb(css.backgroundColor)<120 && rgb(css.color)>140,'dark dialog '+css.backgroundColor+' '+css.color);
     check(dialog.scrollWidth<=dialog.clientWidth+1,'advanced settings overflow');

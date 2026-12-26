@@ -17,6 +17,7 @@ import PDFKit
     var launchEnabled = true, launchStatus = ""
     var monitorPaused=false, richImageMode=true
     var repeatImagesEnabled = true
+    var captureKey = "0:A", captureStatus = ""
     var historyLimit=0, floatingStatus=""
     var onHotkeyCommand: ((String,String) -> Void)?
     var hotkeyScheme: HotKeyScheme = .command
@@ -35,7 +36,7 @@ import PDFKit
             "externalID":lastExternalBundleID,"clipboardMode":clipboardMode,
             "clipboardWait":clipboardWait,"diagnostic":lastDiagnostic,
             "accessibilityTrusted":AXIsProcessTrusted(),"postEventAllowed":CGPreflightPostEventAccess(),
-            "repeatImages":repeatImagesEnabled,"launchEnabled":launchEnabled,"paused":monitorPaused,"historyLimit":historyLimit,"richImageMode":richImageMode,"floatingStatus":floatingStatus,"launchStatus":launchStatus,
+            "repeatImages":repeatImagesEnabled,"launchEnabled":launchEnabled,"paused":monitorPaused,"historyLimit":historyLimit,"richImageMode":richImageMode,"captureKey":captureKey,"captureStatus":captureStatus,"captureModifiers":CaptureShortcut.modifiers.map { $0.0 },"floatingStatus":floatingStatus,"launchStatus":launchStatus,
             "fixedSlots": fixedBindings.keys.sorted().map { ["slot":$0,"title":String((fixedLabels[$0] ?? "").prefix(80))] as [String:Any] }]
         view.callAsyncJavaScript("window.keySettings(payload)",arguments:["payload":payload],in:nil,in:.page,completionHandler:nil)
     }
@@ -100,7 +101,7 @@ import PDFKit
             onThemeChange?(choice)
             return
         }
-        if ["hotkeysToggle","hotkeysCommand","hotkeysOption","hotkeysExclusions","hotkeysExcludeLast","hotkeysRetry"].contains(action) {
+        if ["captureKey","hotkeysToggle","hotkeysCommand","hotkeysOption","hotkeysExclusions","hotkeysExcludeLast","hotkeysRetry"].contains(action) {
             onHotkeyCommand?(action,String((body["value"] as? String ?? "").prefix(50_000))); return
         }
         if action == "list" {

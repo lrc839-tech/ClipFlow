@@ -2,6 +2,7 @@
 :root {
   color-scheme: light;
   font: 14px/1.45 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;
+  --display: inherit;
   --bg: #f9faff;
   --paper: #fff;
   --surface: #ffffffa1;
@@ -22,6 +23,25 @@
   --radius: 9px;
   --pad: clamp(13px,2.25vw,34px);
   --danger: #b62c32;
+}
+html[data-theme=gold] {
+  --display: "Songti SC","STSong",serif;
+  --bg: #f6f1ee;
+  --paper: #fffbf7;
+  --surface: #fffbf567;
+  --ink: #2b211b;
+  --muted: #6a5a4e;
+  --line: #d9cec3;
+  --edge: #b9a692;
+  --accent: #84542b;
+  --primary: linear-gradient(155deg,#5d4736,#281e18);
+  --picked: linear-gradient(130deg,#fff7eb,#ecdcc9);
+  --outline: #986938;
+  --cap: linear-gradient(160deg,#fff7ed,#dfcab5);
+  --capLine: #b6916742;
+  --banner: radial-gradient(ellipse at 20% 67%,#fffaf3,#e6d9cf 81%);
+  --panel: radial-gradient(ellipse at 26% 36%,#fffbf7,#f2ede9 76%);
+  --radius: 7px;
 }
 html[data-theme=dark] {
   color-scheme: dark;
@@ -66,7 +86,7 @@ button:active:not(:disabled) {filter:brightness(.92)}
 .icon {width:19px;height:19px;flex:none;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}
 .caret {width:16px;height:16px}
 h1,h2,h3,p {margin:0}
-h1,h2,h3,.brand b,.eyebrow,#themeMenu strong {font-family:inherit;font-weight:700}
+h1,h2,h3,.brand b,.eyebrow,#themeMenu strong {font-family:var(--display);font-weight:700}
 h2 {font-size:19px;letter-spacing:.025em}
 p {line-height:1.55}
 button.primary {background:var(--primary);color:#fff;border:0}
@@ -75,7 +95,8 @@ header {display:flex;align-items:center;gap:10px;padding:0 calc(var(--pad) - 5px
 .brand {margin-right:auto;display:flex;align-items:center;gap:12px}
 .brand b {font-size:18px}
 .brand span {color:var(--muted);font-size:15px;padding-left:15px;border-left:1px solid var(--edge)}
-#mark {width:26px;height:27px;color:#0874ee;fill:none;stroke:currentColor;stroke-width:2}
+#mark {width:26px;height:27px;color:#0874ee;fill:none;stroke:currentColor;stroke-width:0}
+html:is([data-theme=light],[data-theme=dark]) #mark {stroke-width:2}
 header button {font-size:14px;min-height:32px}
 .permission-state {display:inline-flex;align-items:center;gap:8px;font-size:13px;white-space:nowrap}
 .permission-state:disabled {opacity:1}
@@ -307,3 +328,6 @@ textarea {padding:8px;resize:vertical;display:block;margin:9px 0;user-select:tex
   #actions button {height:33px}
 }
 @media(prefers-reduced-motion:reduce) {* {transition:none!important}}
+
+.capture-keys{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.capture-keys select{width:auto;min-width:62px;max-width:100%}

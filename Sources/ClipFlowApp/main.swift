@@ -33,6 +33,8 @@ final class ClipFlowDelegate: NSObject, NSApplicationDelegate {
     private var slotRecords: [HistoryRecord?] = Array(repeating: nil, count: 12)
     private var fixedSlots = ShortcutSlots()
     private let floating = FloatingHistoryPanel()
+    private let screenshot = ScreenshotController()
+    private var recognitionPrepared = false
     private let floatingHotkey = FloatingToggleHotKey()
     private var historyLimit = UserDefaults.standard.integer(forKey:"historyLimit")
     private var richImageMode = UserDefaults.standard.object(forKey:"richImageMode") as? Bool ?? true
@@ -117,6 +119,13 @@ final class ClipFlowDelegate: NSObject, NSApplicationDelegate {
         monitor.paused = UserDefaults.standard.bool(forKey: "monitorPaused")
         floatingHotkey.onToggle = { [weak self] in self?.toggleFloating() }
         floatingHotkey.register()
+        screenshot.onCopy = { [weak self] in self?.monitor?.tick() }
+        screenshot.start()
+        Task { [weak self] in
+            let prepared = await Screenshot.prepareRecognition()
+            self?.recognitionPrepared = prepared
+            self?.writeReport()
+        }
         floating.loadImagePreview = { [weak self] id in
             guard let self, let store = self.store,
                   let preview = try? await self.imagePreviews.images(id: id, store: store, size: 2400).first else { return nil }
@@ -513,6 +522,8 @@ final class ClipFlowDelegate: NSObject, NSApplicationDelegate {
         browser.repeatImagesEnabled = repeatImagesEnabled
         browser.historyLimit = historyLimit
         browser.richImageMode = richImageMode
+        browser.captureKey = screenshot.shortcut.value
+        browser.captureStatus = screenshot.status
         browser.floatingStatus = floatingHotkey.statusText
         floating.update(slotRecords, scheme:takeover.settings.scheme, fixed:Set(fixedSlots.bindings.keys), thumbnails:menuThumbnails)
         browser.hotkeyScheme = takeover.settings.scheme
@@ -618,6 +629,11 @@ final class ClipFlowDelegate: NSObject, NSApplicationDelegate {
         takeover.activate(NSWorkspace.shared.frontmostApplication?.bundleIdentifier)
         var settings = takeover.settings
         switch command {
+        case "captureKey":
+            screenshot.change(value)
+            updateMenu()
+            writeReport()
+            return
         case "hotkeysToggle": settings.enabled.toggle()
         case "hotkeysCommand": settings.scheme = .command; settings.enabled = true
         case "hotkeysOption": settings.scheme = .option; settings.enabled = true
@@ -695,7 +711,7 @@ final class ClipFlowDelegate: NSObject, NSApplicationDelegate {
 
     private func writeReport() {
         let logs = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/ClipFlow")
-        var report: [String: Any] = ["stage": "v0.10.2-themes", "theme": theme.rawValue, "appVersion": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "",
+        var report: [String: Any] = ["stage": "v0.10.5-screenshot", "recognitionPrepared": recognitionPrepared, "captureKey": screenshot.shortcut.label, "captureKeyRegistered": screenshot.registered, "theme": theme.rawValue, "appVersion": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "",
             "launchAtLoginDesired": loginLaunch.desiredEnabled, "launchAtLoginState": loginLaunch.state.rawValue,
             "fixedSlots": Dictionary(uniqueKeysWithValues: fixedSlots.bindings.map { (String($0.key), $0.value.uuidString) }),
             "historyLimit": historyLimit, "richImageMode": richImageMode, "floatingHotkeyStatus": floatingHotkey.statusText, "floatingVisible": floating.isVisible, "floatingHoveredSlot": floating.hoveredSlot ?? 0,
@@ -735,7 +751,7 @@ final class ClipFlowDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        imageRepeat.reset(); monitor?.stop(); quitting = true; takeover.stop(); floatingHotkey.unregister()
+        imageRepeat.reset(); monitor?.stop(); quitting = true; takeover.stop(); floatingHotkey.unregister(); screenshot.stop()
         guard actions.count + pasteActions.count > 0 else { return .terminateNow }
         Task {
             while actions.count + pasteActions.count > 0 { try? await Task.sleep(nanoseconds: 10_000_000) }

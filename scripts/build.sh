@@ -11,7 +11,7 @@ elif [[ "$stage" == m1 ]]; then
   products=(ClipFlowApp)
   local_apps="${CLIPFLOW_INSTALL_DIR:-$HOME/Applications}"
   app_name="Mac 复制工具"
-  version="0.10.2"
+  version="0.10.5"
   archive="dist/${app_name}-${version}.zip"
 else
   echo "Usage: $0 [m0|m1]" >&2
@@ -44,7 +44,7 @@ for product in $products; do
     ui="$resources/Contents/Resources/HistoryUI"
     [[ -d "$ui" ]] || ui="$resources/HistoryUI"
     # Copy only the exact public UI files, even when the SwiftPM cache is reused.
-    ui_files=(index.html app.js style.css light.png dark.png)
+    ui_files=(index.html app.js style.css light.png dark.png gold.png)
     ui_dest="$bundle/Contents/Resources/HistoryUI"
     mkdir -p "$ui_dest"
     for resource in "${ui_files[@]}"; do

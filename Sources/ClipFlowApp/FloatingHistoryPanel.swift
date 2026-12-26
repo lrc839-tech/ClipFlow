@@ -18,13 +18,14 @@ private struct FloatingPalette {
         switch theme {
         case .light: (background, text, accent) = (rgb(0xFFFFFF), rgb(0x12151B), rgb(0x004FAF))
         case .dark:  (background, text, accent) = (rgb(0x161719), rgb(0xF5F6F9), rgb(0xB2D5FF))
+        case .gold:  (background, text, accent) = (rgb(0xFAF6EE), rgb(0x2B241E), rgb(0x69471F))
         }
     }
 }
 
 @MainActor final class FloatingHistoryPanel: NSObject, NSWindowDelegate {
     private var panel: NSPanel?
-    private var palette = FloatingPalette(.light)
+    private var palette = FloatingPalette(.gold)
     private let tint = NSView()
     private var previewPanel: NSPanel?
     private var previewID: UUID?

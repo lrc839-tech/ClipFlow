@@ -109,6 +109,19 @@ window.keySettings = data => {
   $('historyLimit').dataset.accepted = data.historyLimit || 0; if(pendingHistoryLimit===null)$('historyLimit').value = data.historyLimit || 0;
   for (const [id,chosen] of [['richEditable',!data.richImageMode],['richImage',data.richImageMode]]) {$(id).classList.toggle('selected',chosen);$(id).setAttribute('aria-pressed',String(chosen))}
   $('floatingStatus').textContent = data.floatingStatus;
+  const mods=$('captureMods'), letter=$('captureLetter');
+  if(!mods.options.length && data.captureModifiers) {
+    data.captureModifiers.forEach((name,i)=>mods.add(new Option(name,String(i))));
+    for(const c of 'ABCDEFGHIJKLMNOPQRSTUVWXYZ') letter.add(new Option(c,c));
+    const save=value=>{mods.dataset.applied=''; window.webkit.messageHandlers.history.postMessage({action:'captureKey',value})};
+    $('saveCapture').onclick=()=>save(mods.value+':'+letter.value);
+    $('resetCapture').onclick=()=>save('0:A');
+  }
+  if(data.captureKey && mods.dataset.applied!==data.captureKey){
+    [mods.value,letter.value]=data.captureKey.split(':');
+    mods.dataset.applied=data.captureKey;
+  }
+  $('captureStatus').textContent=data.captureStatus || '';
   $('keyStatus').textContent = data.status;
   if (document.activeElement !== $('exclusions')) $('exclusions').value = data.exclusions.join('\n');
   $('excludeLast').textContent = data.externalID ? '排除 ' + data.externalName + ' (' + data.externalID + ')' : '尚无外部应用';
@@ -157,6 +170,7 @@ for (const key of shortcutKeys) $('keys').append(element('kbd','',key));
 
 const menu = $('themeMenu'), toggle = $('themeButton');
 const options = new Map();
+const marks = {light:'board',dark:'board',gold:'paper'};
 function closeThemes(restoreFocus=false) {
   menu.hidden = true;
   toggle.setAttribute('aria-expanded','false');
@@ -171,6 +185,7 @@ function displayTheme(choice) {
   document.documentElement.dataset.theme = choice.id;
   $('themeName').textContent = choice.title;
   toggle.setAttribute('aria-label','切换皮肤，当前为' + choice.title);
+  $('mark').firstElementChild.setAttribute('href','#i-' + marks[choice.id]);
   for (const [id, button] of options) button.setAttribute('aria-checked',String(id === choice.id));
   $('banner').hidden = !choice.image;
   if (choice.image) $('banner').src = choice.image;
@@ -201,7 +216,7 @@ for (const choice of themes) {
   menu.append(button);
   options.set(choice.id,button);
 }
-displayTheme(themes.find(choice => choice.id === document.documentElement.dataset.theme) || themes[0]);
+displayTheme(themes.find(choice => choice.id === document.documentElement.dataset.theme) || themes.at(-1));
 toggle.onclick = () => menu.hidden ? showThemes() : closeThemes();
 toggle.onkeydown = event => {
   if (['ArrowDown','ArrowUp'].includes(event.key)) {event.preventDefault(); showThemes()}

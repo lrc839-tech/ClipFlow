@@ -3,14 +3,14 @@ import ApplicationServices
 import Carbon
 
 public enum TextPasteError: LocalizedError {
-    case permission, focusChanged, unsupported, secureInput, clipboardChanged, eventCreation, cancelled
+    case permission, focusChanged, unsupported, inputChanged, clipboardChanged, eventCreation, cancelled
     public var errorDescription: String? {
         switch self {
         case .cancelled: return "快捷键接管设置或前台应用已变化，此任务已取消。"
         case .permission: return "尚无跨应用输入权限。请授权当前 ClipFlow App 后退出重开；热键注册成功不等于能够粘贴。"
         case .focusChanged: return "前台应用已改变，本条粘贴取消以免输入到其他应用。"
         case .unsupported: return "所选历史记录不可用，请刷新设置中的历史列表后重试。"
-        case .secureInput: return "系统安全输入已启用，已停止模拟输入。请离开密码等安全输入区域。"
+        case .inputChanged: return "分段输入期间输入环境已改变，已停止后续片段以免重复输入。"
         case .clipboardChanged: return "发送前检测到新复制，未发送临时内容且保留新剪贴板。"
         case .eventCreation: return "系统无法创建输入事件，未确认粘贴。"
         }
@@ -24,7 +24,30 @@ public struct TextPasteOutcome: Sendable {
 
 @MainActor
 public final class TextPasteService {
-    public init() {}
+    private let pasteboard: () -> NSPasteboard
+    private let canPost: () -> Bool
+    private let focusedPID: () -> pid_t?
+    private let secureInput: () -> Bool
+    private let sendEvent: (CGEvent) -> Void
+
+    public convenience init() {
+        self.init(pasteboard: { .general },
+                  canPost: { AXIsProcessTrusted() && CGPreflightPostEventAccess() },
+                  focusedPID: { NSWorkspace.shared.frontmostApplication?.processIdentifier },
+                  secureInput: { IsSecureEventInputEnabled() },
+                  sendEvent: { $0.post(tap: .cghidEventTap) })
+    }
+
+    // Tests use an isolated pasteboard and collect events without posting to other apps.
+    init(pasteboard: @escaping () -> NSPasteboard, canPost: @escaping () -> Bool,
+         focusedPID: @escaping () -> pid_t?, secureInput: @escaping () -> Bool,
+         sendEvent: @escaping (CGEvent) -> Void) {
+        self.pasteboard = pasteboard
+        self.canPost = canPost
+        self.focusedPID = focusedPID
+        self.secureInput = secureInput
+        self.sendEvent = sendEvent
+    }
 
     /// Nil means text size or a long grapheme needs the fallback before any events are sent.
     public static func unicodeChunks(_ text: String) -> [[UniChar]]? {
@@ -47,14 +70,16 @@ public final class TextPasteService {
                       onVerifiedClipboard: (ClipboardBackup) -> Void = { _ in },
                       shouldContinue: () -> Bool = { true }, onBoardChange: @escaping (Int) -> Void) async throws -> TextPasteOutcome {
         guard shouldContinue() else { throw TextPasteError.cancelled }
-        guard AXIsProcessTrusted(), CGPreflightPostEventAccess() else { throw TextPasteError.permission }
-        guard !IsSecureEventInputEnabled() else { throw TextPasteError.secureInput }
+        guard canPost() else { throw TextPasteError.permission }
         try checkFocus(targetPID)
-        let board = NSPasteboard.general
+        let board = pasteboard()
         let before = expectedClipboardChangeCount ?? board.changeCount
         let snapshot = try ClipboardMaterializer.prepare(snapshot)
         let text = snapshot.plainText
-        let chunks = !clipboardMode && !keepOnClipboard && !snapshot.requiresSystemPaste ? text.flatMap(Self.unicodeChunks) : nil
+        // Explicit hotkeys use one normal paste command in secure fields. The
+        // destination still decides whether paste is allowed. Never retry blindly.
+        let direct = !clipboardMode && !keepOnClipboard && !snapshot.requiresSystemPaste && !secureInput()
+        let chunks = direct ? text.flatMap(Self.unicodeChunks) : nil
         // Only callers requesting temporary system paste need a strict backup.
         // The app retains the selection for a subsequent physical Command+V.
         let restoreOriginal = chunks == nil && restoreClipboard && !keepOnClipboard
@@ -66,11 +91,14 @@ public final class TextPasteService {
             : nil
         if let revision { onVerifiedClipboard(ClipboardBackup(revision: revision, snapshot: snapshot)) }
 
-        if let chunks {
-            for units in chunks {
+        // A pasteboard provider may run the event loop during publication.
+        // If a secure field became active, paste the verified selection once.
+        if let chunks, revision == nil || !secureInput() {
+            for (index, units) in chunks.enumerated() {
                 guard shouldContinue() else { throw TextPasteError.cancelled }
                 try checkFocus(targetPID)
-                guard !IsSecureEventInputEnabled() else { throw TextPasteError.secureInput }
+                // Do not replay already delivered text if focus changes mid-stream.
+                if (index > 0 || revision == nil) && secureInput() { throw TextPasteError.inputChanged }
                 try post(units: units)
             }
             try await Task.sleep(nanoseconds: 5_000_000)
@@ -87,16 +115,15 @@ public final class TextPasteService {
             try await Task.sleep(nanoseconds: 10_000_000)
             guard shouldContinue() else { throw TextPasteError.cancelled }
             try checkFocus(targetPID)
-            guard !IsSecureEventInputEnabled() else { throw TextPasteError.secureInput }
             guard board.changeCount == revision else { throw TextPasteError.clipboardChanged }
             let source = try Self.inputSource()
             guard let down = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true),
                   let up = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false) else { throw TextPasteError.eventCreation }
             down.flags = .maskCommand; up.flags = .maskCommand
-            down.post(tap: .cghidEventTap)
+            sendEvent(down)
             // Balance the pair before returning, even if settings change.
             try? await Task.sleep(nanoseconds: 8_000_000)
-            up.post(tap: .cghidEventTap)
+            sendEvent(up)
             let boundedWait = min(2000, max(10, waitMilliseconds))
             try await Task.sleep(nanoseconds: UInt64(boundedWait) * 1_000_000)
         } catch {
@@ -120,7 +147,7 @@ public final class TextPasteService {
     }
 
     private func checkFocus(_ pid: pid_t) throws {
-        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { throw TextPasteError.focusChanged }
+        guard focusedPID() == pid else { throw TextPasteError.focusChanged }
     }
 
     /// A synthetic Unicode event has no physical A key. Some receivers ignore its
@@ -139,6 +166,6 @@ public final class TextPasteService {
     }
     private func post(units: [UniChar]) throws {
         let (down, up) = try Self.unicodeEvents(units)
-        down.post(tap: .cghidEventTap); up.post(tap: .cghidEventTap)
+        sendEvent(down); sendEvent(up)
     }
 }
